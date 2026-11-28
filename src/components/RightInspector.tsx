@@ -1,0 +1,1191 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
+import { BRAND_META } from '../data/catalog.ts';
+import {
+  computeMinRequiredPanelMm,
+  getActivePanelBounds,
+  getPanelDimensionsMm,
+  MAX_PANEL_HEIGHT_MM,
+  MAX_PANEL_WIDTH_MM,
+  MIN_PANEL_HEIGHT_MM,
+  MIN_PANEL_WIDTH_MM,
+} from '../engine/antiOverlap.ts';
+import type {
+  BrandId,
+  BusbarBlock,
+  CableDuct,
+  ComponentElectricalState,
+  PanelComponent,
+  PanelProject,
+  PanelSettings,
+  WireConnection,
+  WireType,
+} from '../types/panel.ts';
+
+interface RightInspectorProps {
+  project: PanelProject;
+  selectedComponent: PanelComponent | null;
+  selectedComponentState: ComponentElectricalState | null;
+  selectedWire: WireConnection | null;
+  selectedBusbar: BusbarBlock | null;
+  selectedDuct: CableDuct | null;
+  inspectorOpen: boolean;
+  onCloseInspector: () => void;
+  onDeselect: () => void;
+  onUpdateSettings: (patch: Partial<PanelSettings>) => void;
+  onUpdateComponent: (id: string, patch: Partial<PanelComponent>) => void;
+  onDeleteComponent: (id: string) => void;
+  onUpdateWire: (id: string, patch: Partial<WireConnection>) => void;
+  onDeleteWire: (id: string) => void;
+  onDeleteBusbar: (id: string) => void;
+  onUpdateDuct: (id: string, patch: Partial<CableDuct>) => void;
+  onDeleteDuct: (id: string) => void;
+}
+
+const SOURCE_ROLES: Array<{ key: PanelComponent['sourceRole']; label: string; dotColor: string }> = [
+  { key: 'Grid', label: 'Grid', dotColor: 'bg-indigo-400 dark:bg-blue-500' },
+  { key: 'Transformer', label: 'Transformer', dotColor: 'bg-emerald-400 dark:bg-emerald-500' },
+  { key: 'Generator', label: 'Generator', dotColor: 'bg-amber-400 dark:bg-amber-500' },
+  { key: 'Inverter', label: 'Inverter', dotColor: 'bg-purple-400 dark:bg-violet-500' },
+  { key: 'UPS', label: 'UPS', dotColor: 'bg-teal-400 dark:bg-emerald-400' },
+  { key: 'Solar', label: 'Solar', dotColor: 'bg-yellow-400' },
+  { key: 'Battery', label: 'Battery', dotColor: 'bg-fuchsia-400 dark:bg-purple-500' },
+  { key: '24V_PSU', label: '24V PSU', dotColor: 'bg-sky-400 dark:bg-cyan-400' },
+];
+
+export const RightInspector: React.FC<RightInspectorProps> = ({
+  project,
+  selectedComponent,
+  selectedComponentState,
+  selectedWire,
+  selectedBusbar,
+  selectedDuct,
+  inspectorOpen,
+  onCloseInspector,
+  onDeselect,
+  onUpdateSettings,
+  onUpdateComponent,
+  onDeleteComponent,
+  onUpdateWire,
+  onDeleteWire,
+  onDeleteBusbar,
+  onUpdateDuct,
+  onDeleteDuct,
+}) => {
+  if (!inspectorOpen) return null;
+
+  const { settings } = project;
+  const dimsMm = getPanelDimensionsMm(project);
+  const activeBounds = getActivePanelBounds(project);
+  const minRequiredMm = computeMinRequiredPanelMm(project);
+
+  const [draftWidthMm, setDraftWidthMm] = useState(String(dimsMm.widthMm));
+  const [draftHeightMm, setDraftHeightMm] = useState(String(dimsMm.heightMm));
+
+  useEffect(() => {
+    setDraftWidthMm(String(dimsMm.widthMm));
+    setDraftHeightMm(String(dimsMm.heightMm));
+  }, [dimsMm.widthMm, dimsMm.heightMm]);
+
+  const commitEnclosureDims = (nextW: number, nextH: number) => {
+    const clampedW = Math.max(MIN_PANEL_WIDTH_MM, Math.min(MAX_PANEL_WIDTH_MM, Math.round(nextW)));
+    const clampedH = Math.max(MIN_PANEL_HEIGHT_MM, Math.min(MAX_PANEL_HEIGHT_MM, Math.round(nextH)));
+    onUpdateSettings({ panelWidthMm: clampedW, panelHeightMm: clampedH });
+  };
+
+  const maxCurrentA = Number(
+    ((settings.maxPowerKw * 1000) / (settings.phases === 3 ? 400 * 1.732 : settings.voltageV)).toFixed(1)
+  );
+
+  const inputCls =
+    'bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800 focus:border-indigo-400 dark:focus:border-blue-500 rounded-md px-2 py-1 text-xs text-slate-800 dark:text-slate-100 outline-none';
+  const segTrackCls =
+    'bg-[#EAEFF7] dark:bg-[#151F32] p-0.5 rounded-md border border-[#D4DFED] dark:border-slate-800';
+  const segActiveCls =
+    'bg-white text-indigo-700 shadow-2xs dark:bg-[#213152] dark:text-white';
+  const segIdleCls =
+    'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200';
+
+  return (
+    <aside className="w-[296px] bg-[#F7FAFE] dark:bg-[#0F1623] border-l border-[#D6E0EE] dark:border-slate-800/90 flex flex-col h-full shrink-0 z-30 transition-colors">
+      {/* ================= WIRE INSPECTOR ================= */}
+      {selectedWire && !selectedComponent && (
+        <>
+          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Conductor Wire
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                {selectedWire.wireType} · {selectedWire.crossSectionMm2}mm²
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDeselect}
+              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+            <div className="space-y-2.5">
+              <label className="block">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                  Signal / Conductor Type
+                </span>
+                <select
+                  value={selectedWire.wireType}
+                  onChange={(e) => onUpdateWire(selectedWire.id, { wireType: e.target.value as WireType })}
+                  className={`w-full ${inputCls}`}
+                >
+                  <option value="L1">L1 Phase (Brown)</option>
+                  <option value="L2">L2 Phase (Black)</option>
+                  <option value="L3">L3 Phase (Gray)</option>
+                  <option value="N">Neutral N (Blue)</option>
+                  <option value="PE">Protective Earth PE (Green)</option>
+                  <option value="DC24">+24VDC Supply (Red)</option>
+                  <option value="DC0">0VDC Return (Slate)</option>
+                  <option value="SIGNAL">PLC Signal I/O (Amber)</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                  Cross-Section (mm²)
+                </span>
+                <select
+                  value={selectedWire.crossSectionMm2}
+                  onChange={(e) =>
+                    onUpdateWire(selectedWire.id, { crossSectionMm2: Number(e.target.value) })
+                  }
+                  className={`w-full font-mono-tabular ${inputCls}`}
+                >
+                  {[0.75, 1.5, 2.5, 4, 6, 10, 16].map((mm) => (
+                    <option key={mm} value={mm}>
+                      {mm} mm²
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <button
+              type="button"
+              onClick={() => onDeleteWire(selectedWire.id)}
+              className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete wire
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* ================= BUSBAR INSPECTOR ================= */}
+      {selectedBusbar && !selectedComponent && !selectedWire && (
+        <>
+          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                {selectedBusbar.label} Brass Busbar
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                {selectedBusbar.terminalsCount} screw terminals
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDeselect}
+              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3.5 space-y-3">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Drag the busbar directly on the canvas to reposition it, or click any brass screw in Wiring mode to connect conductors.
+            </p>
+            <button
+              type="button"
+              onClick={() => onDeleteBusbar(selectedBusbar.id)}
+              className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete busbar
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* ================= 3.5CM DUCT INSPECTOR ================= */}
+      {selectedDuct && !selectedComponent && !selectedWire && !selectedBusbar && (
+        <>
+          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Slotted Wiring Duct 3.5cm
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                {selectedDuct.widthMm}mm × 50mm · {selectedDuct.orientation}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDeselect}
+              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+            <label className="block">
+              <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                Channel Label
+              </span>
+              <input
+                type="text"
+                value={selectedDuct.label}
+                onChange={(e) => onUpdateDuct(selectedDuct.id, { label: e.target.value })}
+                className={`w-full ${inputCls}`}
+              />
+            </label>
+            <div>
+              <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                Orientation
+              </span>
+              <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                {(['horizontal', 'vertical'] as const).map((ori) => (
+                  <button
+                    key={ori}
+                    type="button"
+                    onClick={() => onUpdateDuct(selectedDuct.id, { orientation: ori })}
+                    className={`py-1 text-xs font-medium rounded capitalize transition-colors ${
+                      selectedDuct.orientation === ori ? segActiveCls : segIdleCls
+                    }`}
+                  >
+                    {ori}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="block">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase mb-1">
+                <span>Length (px)</span>
+                <span className="font-mono-tabular">{selectedDuct.lengthPx}px</span>
+              </div>
+              {(() => {
+                const maxDuctLen = Math.max(
+                  160,
+                  selectedDuct.orientation === 'horizontal' ? activeBounds.w - 4 : activeBounds.h - 4
+                );
+                return (
+                  <>
+                    <input
+                      type="range"
+                      min={120}
+                      max={maxDuctLen}
+                      step={14}
+                      value={Math.min(selectedDuct.lengthPx, maxDuctLen)}
+                      onChange={(e) =>
+                        onUpdateDuct(selectedDuct.id, { lengthPx: Number(e.target.value) })
+                      }
+                      className="w-full accent-indigo-500"
+                    />
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-mono-tabular">
+                      Max inside {dimsMm.widthMm}×{dimsMm.heightMm}mm panel: {maxDuctLen}px
+                    </div>
+                  </>
+                );
+              })()}
+            </label>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Wires connected to DIN components automatically enter the nearest 3.5cm duct finger slot and route along parallel internal lanes.
+            </p>
+            <button
+              type="button"
+              onClick={() => onDeleteDuct(selectedDuct.id)}
+              className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete duct channel
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* ================= COMPONENT INSPECTOR ================= */}
+      {selectedComponent && (
+        <>
+          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-6 h-6 rounded bg-[#E6EDFF] border border-[#C6D5FA] text-indigo-700 dark:bg-[#182338] dark:border-slate-700 dark:text-blue-400 flex items-center justify-center text-[10px] font-bold shrink-0">
+                {selectedComponent.type.slice(0, 3)}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                  {selectedComponent.type}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  {selectedComponent.modules} mod. · {selectedComponent.poles}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDeselect}
+              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+              title="Close inspector"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+            {/* Live State & Switch Toggle */}
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div>
+                <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                  {selectedComponent.type === 'PLC_CPU' ? 'PLC Mode' : 'Breaker / State'}
+                </div>
+                <div className="text-xs font-medium mt-0.5">
+                  {selectedComponent.tripped ? (
+                    <span className="text-rose-600 dark:text-red-400">
+                      Tripped ({selectedComponent.tripReason || 'Fault'})
+                    </span>
+                  ) : selectedComponent.isOn ? (
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      {selectedComponent.type === 'PLC_CPU' ? 'RUN (Active)' : 'Closed (ON)'}
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 dark:text-amber-400">
+                      {selectedComponent.type === 'PLC_CPU' ? 'STOP (Halted)' : 'Open (OFF)'}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateComponent(selectedComponent.id, {
+                    isOn: selectedComponent.tripped ? true : !selectedComponent.isOn,
+                    tripped: false,
+                    tripReason: undefined,
+                  })
+                }
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  selectedComponent.isOn && !selectedComponent.tripped
+                    ? 'bg-[#E5F6EC] text-emerald-800 border border-[#B8E6CB] hover:bg-[#D5EFE0] dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-500/50 dark:hover:bg-emerald-900/70'
+                    : 'bg-[#EAEFF7] text-slate-700 border border-[#D4DFED] hover:bg-[#DCE5F2] dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700'
+                }`}
+              >
+                {selectedComponent.tripped
+                  ? 'Reset Trip'
+                  : selectedComponent.type === 'PLC_CPU'
+                  ? selectedComponent.isOn
+                    ? 'Switch STOP'
+                    : 'Switch RUN'
+                  : selectedComponent.isOn
+                  ? 'Turn OFF'
+                  : 'Turn ON'}
+              </button>
+            </div>
+
+            {/* GENERAL */}
+            <div className="space-y-2.5 pb-3 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                General
+              </div>
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">NAME</span>
+                <input
+                  type="text"
+                  value={selectedComponent.name}
+                  onChange={(e) => onUpdateComponent(selectedComponent.id, { name: e.target.value })}
+                  className={`col-span-2 ${inputCls}`}
+                />
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">BRAND</span>
+                <select
+                  value={selectedComponent.brand}
+                  onChange={(e) =>
+                    onUpdateComponent(selectedComponent.id, { brand: e.target.value as BrandId })
+                  }
+                  className={`col-span-2 ${inputCls}`}
+                >
+                  {(Object.keys(BRAND_META) as BrandId[]).map((b) => (
+                    <option key={b} value={b}>
+                      {BRAND_META[b].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedComponent.ratingA > 0 && (
+                <div className="grid grid-cols-3 items-center gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">RATING, A</span>
+                  <select
+                    value={selectedComponent.ratingA}
+                    onChange={(e) =>
+                      onUpdateComponent(selectedComponent.id, { ratingA: Number(e.target.value) })
+                    }
+                    className={`col-span-2 font-mono-tabular ${inputCls}`}
+                  >
+                    {[1, 2, 5, 6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100].map((amp) => (
+                      <option key={amp} value={amp}>
+                        {amp}A
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {(selectedComponent.type === 'MCB' ||
+                selectedComponent.type === 'RCBO' ||
+                selectedComponent.type === 'AFDD') && (
+                <div className="grid grid-cols-3 items-center gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">CURVE</span>
+                  <select
+                    value={selectedComponent.curve || 'C'}
+                    onChange={(e) =>
+                      onUpdateComponent(selectedComponent.id, {
+                        curve: e.target.value as 'B' | 'C' | 'D',
+                      })
+                    }
+                    className={`col-span-2 font-mono-tabular ${inputCls}`}
+                  >
+                    <option value="B">B (3–5 × In)</option>
+                    <option value="C">C (5–10 × In)</option>
+                    <option value="D">D (10–20 × In)</option>
+                  </select>
+                </div>
+              )}
+
+              {selectedComponent.breakingCapacityKa > 0 && (
+                <div className="grid grid-cols-3 items-center gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">BREAKING, KA</span>
+                  <select
+                    value={selectedComponent.breakingCapacityKa}
+                    onChange={(e) =>
+                      onUpdateComponent(selectedComponent.id, {
+                        breakingCapacityKa: Number(e.target.value),
+                      })
+                    }
+                    className={`col-span-2 font-mono-tabular ${inputCls}`}
+                  >
+                    {[6, 10, 15, 25, 40].map((ka) => (
+                      <option key={ka} value={ka}>
+                        {ka} kA
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">ZONE</span>
+                <select
+                  value={selectedComponent.zone}
+                  onChange={(e) => onUpdateComponent(selectedComponent.id, { zone: e.target.value })}
+                  className={`col-span-2 ${inputCls}`}
+                >
+                  {[
+                    'Input',
+                    'Living Room',
+                    'Bedroom',
+                    'Bathroom',
+                    'Kitchen',
+                    'Service',
+                    'PLC Control',
+                    'Sensors',
+                    'Pneumatics',
+                    'Conveyor',
+                    'Safety',
+                  ].map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* CONNECTION */}
+            <div className="space-y-2.5 pb-3 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Connection
+              </div>
+              {selectedComponent.type !== 'PLC_CPU' &&
+              selectedComponent.type !== 'DC_PSU' &&
+              selectedComponent.type !== 'METER' &&
+              selectedComponent.type !== 'MODBUS_GATEWAY' &&
+              selectedComponent.type !== 'ETH_SWITCH' &&
+              selectedComponent.type !== 'CONTACTOR' ? (
+                <>
+                  <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                    {(['1P', '2P'] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() =>
+                          onUpdateComponent(selectedComponent.id, {
+                            poles: p,
+                            modules: p === '1P' ? 1 : 2,
+                          })
+                        }
+                        className={`py-1 text-xs font-semibold rounded transition-colors ${
+                          selectedComponent.poles === p ? segActiveCls : segIdleCls
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                  <div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mb-1">MODULES (WIDTH)</div>
+                    <div className={`grid grid-cols-3 gap-1 ${segTrackCls}`}>
+                      {[1, 1.5, 2].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onUpdateComponent(selectedComponent.id, { modules: m })}
+                          className={`py-1 text-xs font-mono-tabular rounded transition-colors ${
+                            selectedComponent.modules === m ? segActiveCls : segIdleCls
+                          }`}
+                        >
+                          {m}m
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center justify-between text-[11px] font-mono-tabular px-2 py-1.5 rounded bg-[#EAEFF7] dark:bg-[#151F32] text-slate-600 dark:text-slate-300">
+                  <span>SKU: {selectedComponent.sku}</span>
+                  <span>{selectedComponent.modules} mod · {selectedComponent.poles}</span>
+                </div>
+              )}
+              <div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mb-1">
+                  SUPPLY DIRECTION
+                </div>
+                <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateComponent(selectedComponent.id, { supplyDirection: 'top' })
+                    }
+                    className={`py-1 text-[11px] font-medium rounded flex items-center justify-center gap-1 ${
+                      selectedComponent.supplyDirection === 'top' ? segActiveCls : segIdleCls
+                    }`}
+                  >
+                    <ArrowUp className="w-3 h-3" /> From top
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateComponent(selectedComponent.id, { supplyDirection: 'bottom' })
+                    }
+                    className={`py-1 text-[11px] font-medium rounded flex items-center justify-center gap-1 ${
+                      selectedComponent.supplyDirection === 'bottom' ? segActiveCls : segIdleCls
+                    }`}
+                  >
+                    <ArrowDown className="w-3 h-3" /> From bottom
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* HIERARCHY */}
+            <div className="space-y-2.5 pb-3 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Hierarchy
+              </div>
+              <div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mb-1">SOURCE</div>
+                <select
+                  value={selectedComponent.sourceId || ''}
+                  onChange={(e) =>
+                    onUpdateComponent(selectedComponent.id, {
+                      sourceId: e.target.value || null,
+                    })
+                  }
+                  className={`w-full ${inputCls}`}
+                >
+                  <option value="">Grid (no parent)</option>
+                  {project.components
+                    .filter((c) => c.id !== selectedComponent.id && c.type !== 'BLANKING_PLATE')
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.type})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mb-1">SOURCE ROLE</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {SOURCE_ROLES.map((r) => (
+                    <button
+                      key={r.key}
+                      type="button"
+                      onClick={() => onUpdateComponent(selectedComponent.id, { sourceRole: r.key })}
+                      className={`px-1.5 py-1 rounded text-[10.5px] flex items-center gap-1.5 border transition-colors ${
+                        selectedComponent.sourceRole === r.key
+                          ? 'bg-[#E6EDFF] border-indigo-400 text-indigo-800 dark:bg-[#1D2D4D] dark:border-blue-500 dark:text-white'
+                          : 'bg-white border-[#D4DFED] text-slate-600 hover:text-slate-900 dark:bg-[#151F32] dark:border-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-[1px] ${r.dotColor}`} />
+                      <span className="truncate">{r.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* LOAD & CABLE */}
+            <div className="space-y-2.5 pb-3 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Load & Cable
+              </div>
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">POWER, kW</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  value={selectedComponent.loadKw}
+                  onChange={(e) =>
+                    onUpdateComponent(selectedComponent.id, {
+                      loadKw: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className={`col-span-2 font-mono-tabular ${inputCls}`}
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 dark:text-slate-400">CURRENT</span>
+                <span className="font-mono-tabular text-slate-800 dark:text-slate-200">
+                  {selectedComponentState?.currentA ?? 0} A
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">LOAD</span>
+                <div className="flex-1 h-1.5 bg-[#E2EAF5] dark:bg-slate-800 rounded overflow-hidden mx-2">
+                  <div
+                    className={`h-full transition-all ${
+                      (selectedComponentState?.loadPercent ?? 0) > 85
+                        ? 'bg-rose-400 dark:bg-red-500'
+                        : 'bg-emerald-400 dark:bg-emerald-500'
+                    }`}
+                    style={{ width: `${selectedComponentState?.loadPercent ?? 0}%` }}
+                  />
+                </div>
+                <span className="font-mono-tabular text-slate-800 dark:text-slate-200">
+                  {selectedComponentState?.loadPercent ?? 0}%
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <label>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                    CABLE, mm²
+                  </span>
+                  <select
+                    value={selectedComponent.cableCrossSectionMm2}
+                    onChange={(e) =>
+                      onUpdateComponent(selectedComponent.id, {
+                        cableCrossSectionMm2: Number(e.target.value),
+                      })
+                    }
+                    className={`w-full font-mono-tabular ${inputCls}`}
+                  >
+                    {[0.75, 1.5, 2.5, 4, 6, 10, 16].map((mm) => (
+                      <option key={mm} value={mm}>
+                        {mm} mm²
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                    LENGTH, m
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={selectedComponent.cableLengthM}
+                    onChange={(e) =>
+                      onUpdateComponent(selectedComponent.id, {
+                        cableLengthM: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className={`w-full font-mono-tabular ${inputCls}`}
+                  />
+                </label>
+              </div>
+
+              <label className="block">
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                  ROUTING METHOD
+                </span>
+                <select
+                  value={selectedComponent.cableInstallMethod}
+                  onChange={(e) =>
+                    onUpdateComponent(selectedComponent.id, {
+                      cableInstallMethod: e.target.value as PanelComponent['cableInstallMethod'],
+                    })
+                  }
+                  className={`w-full ${inputCls}`}
+                >
+                  <option value="in_wall">In insulated wall</option>
+                  <option value="conduit">In conduit</option>
+                  <option value="tray">Cable tray</option>
+                  <option value="free_air">Free air / Panel</option>
+                </select>
+              </label>
+
+              {selectedComponentState && (
+                <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 pt-1">
+                  <span>Max Iz: {selectedComponentState.cableMaxAmpacityA}A</span>
+                  <span>
+                    Ik: {selectedComponentState.shortCircuitKa}kA · Zs:{' '}
+                    {selectedComponentState.loopImpedanceOhm}Ω
+                  </span>
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedComponent.criticalCircuit}
+                  onChange={(e) =>
+                    onUpdateComponent(selectedComponent.id, { criticalCircuit: e.target.checked })
+                  }
+                  className="rounded border-[#C8D5E8] dark:border-slate-700 bg-white dark:bg-[#151F32]"
+                />
+                <span className="text-xs text-slate-700 dark:text-slate-300">Critical circuit</span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onDeleteComponent(selectedComponent.id)}
+              className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              Delete component
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* ================= PANEL SETTINGS ================= */}
+      {!selectedComponent && !selectedWire && !selectedBusbar && !selectedDuct && (
+        <>
+          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              Panel settings
+            </span>
+            <button
+              type="button"
+              onClick={onCloseInspector}
+              className="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white text-xs lg:hidden"
+            >
+              »
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+            {/* ENCLOSURE DIMENSIONS */}
+            <div className="space-y-2.5 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                  Enclosure Dimensions
+                </span>
+                <span className="text-[10.5px] font-mono-tabular text-indigo-600 dark:text-blue-400 font-semibold">
+                  {dimsMm.widthMm} × {dimsMm.heightMm} mm
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                    WIDTH (MM)
+                  </span>
+                  <input
+                    type="number"
+                    min={MIN_PANEL_WIDTH_MM}
+                    max={MAX_PANEL_WIDTH_MM}
+                    step={20}
+                    value={draftWidthMm}
+                    onChange={(e) => setDraftWidthMm(e.target.value)}
+                    onBlur={() => {
+                      const val = Number(draftWidthMm);
+                      if (Number.isFinite(val) && val > 0) {
+                        commitEnclosureDims(val, dimsMm.heightMm);
+                      } else {
+                        setDraftWidthMm(String(dimsMm.widthMm));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const val = Number(draftWidthMm);
+                        if (Number.isFinite(val) && val > 0) {
+                          commitEnclosureDims(val, dimsMm.heightMm);
+                        }
+                      }
+                    }}
+                    className={`w-full font-mono-tabular ${inputCls}`}
+                  />
+                </label>
+                <label>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                    HEIGHT (MM)
+                  </span>
+                  <input
+                    type="number"
+                    min={MIN_PANEL_HEIGHT_MM}
+                    max={MAX_PANEL_HEIGHT_MM}
+                    step={20}
+                    value={draftHeightMm}
+                    onChange={(e) => setDraftHeightMm(e.target.value)}
+                    onBlur={() => {
+                      const val = Number(draftHeightMm);
+                      if (Number.isFinite(val) && val > 0) {
+                        commitEnclosureDims(dimsMm.widthMm, val);
+                      } else {
+                        setDraftHeightMm(String(dimsMm.heightMm));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const val = Number(draftHeightMm);
+                        if (Number.isFinite(val) && val > 0) {
+                          commitEnclosureDims(dimsMm.widthMm, val);
+                        }
+                      }
+                    }}
+                    className={`w-full font-mono-tabular ${inputCls}`}
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { w: 480, h: 360 },
+                  { w: 620, h: 440 },
+                  { w: 740, h: 500 },
+                  { w: 820, h: 540 },
+                  { w: 1000, h: 640 },
+                ].map((sz) => {
+                  const active = dimsMm.widthMm === sz.w && dimsMm.heightMm === sz.h;
+                  return (
+                    <button
+                      key={`${sz.w}x${sz.h}`}
+                      type="button"
+                      onClick={() => commitEnclosureDims(sz.w, sz.h)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular border transition-colors ${
+                        active
+                          ? 'bg-[#E6EDFF] border-indigo-400 text-indigo-700 dark:bg-[#1D2D4D] dark:border-blue-500 dark:text-white'
+                          : 'bg-white border-[#D4DFED] text-slate-600 hover:text-slate-900 dark:bg-[#151F32] dark:border-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {sz.w}×{sz.h}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                <span>Min required: {minRequiredMm.widthMm}×{minRequiredMm.heightMm}mm</span>
+                <span>{activeBounds.w}×{activeBounds.h}px</span>
+              </div>
+            </div>
+
+            {/* NETWORK */}
+            <div className="space-y-2.5 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Network
+              </div>
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">PRESET</span>
+                <select
+                  value={settings.preset}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val.includes('3ph')) {
+                      onUpdateSettings({ preset: val, phases: 3, voltageV: 400 });
+                    } else {
+                      onUpdateSettings({ preset: val, phases: 1, voltageV: 230 });
+                    }
+                  }}
+                  className={`col-span-2 ${inputCls}`}
+                >
+                  <option value="1ph 230V · TN-C-S">1ph 230V · TN-C-S</option>
+                  <option value="3ph 400V · TN-C-S">3ph 400V · TN-C-S</option>
+                  <option value="3ph 400V · TN-S">3ph 400V · TN-S</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">PHASES</span>
+                <div className={`col-span-2 grid grid-cols-3 gap-1 ${segTrackCls}`}>
+                  {([1, 2, 3] as const).map((ph) => (
+                    <button
+                      key={ph}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          phases: ph,
+                          voltageV: ph === 3 ? 400 : 230,
+                          preset: `${ph}ph ${ph === 3 ? 400 : 230}V · ${settings.grounding}`,
+                        })
+                      }
+                      className={`py-1 text-xs font-medium rounded transition-colors ${
+                        settings.phases === ph ? segActiveCls : segIdleCls
+                      }`}
+                    >
+                      {ph}ph
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">VOLTAGE</span>
+                <select
+                  value={settings.voltageV}
+                  onChange={(e) =>
+                    onUpdateSettings({ voltageV: Number(e.target.value) as 230 | 400 })
+                  }
+                  className={`col-span-2 font-mono-tabular ${inputCls}`}
+                >
+                  <option value={230}>230 V</option>
+                  <option value={400}>400 V</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">GROUNDING</span>
+                <select
+                  value={settings.grounding}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      grounding: e.target.value as PanelSettings['grounding'],
+                    })
+                  }
+                  className={`col-span-2 ${inputCls}`}
+                >
+                  <option value="TN-C-S">TN-C-S</option>
+                  <option value="TN-S">TN-S</option>
+                  <option value="TT">TT</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">PEN SECTION</span>
+                <div className={`col-span-2 grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                  {(['Panel', 'Input'] as const).map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => onUpdateSettings({ penSection: sec })}
+                      className={`py-1 text-xs font-medium rounded transition-colors ${
+                        settings.penSection === sec ? segActiveCls : segIdleCls
+                      }`}
+                    >
+                      {sec}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">FREQUENCY</span>
+                <select
+                  value={settings.frequencyHz}
+                  onChange={(e) =>
+                    onUpdateSettings({ frequencyHz: Number(e.target.value) as 50 | 60 })
+                  }
+                  className={`col-span-2 font-mono-tabular ${inputCls}`}
+                >
+                  <option value={50}>50 Hz</option>
+                  <option value={60}>60 Hz</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] pt-1">
+                <span className="text-slate-500 dark:text-slate-400">UPH / ULL</span>
+                <span className="font-mono-tabular text-slate-800 dark:text-slate-200">
+                  230 / {settings.phases === 3 ? 400 : 230} V
+                </span>
+              </div>
+            </div>
+
+            {/* VALIDATION */}
+            <div className="space-y-2.5 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Validation
+              </div>
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">REGIME</span>
+                <div className={`col-span-2 grid grid-cols-3 gap-1 ${segTrackCls}`}>
+                  {(['IEC', 'PUIL', 'PUE'] as const).map((reg) => (
+                    <button
+                      key={reg}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ regime: reg, regimeConfirmed: true })
+                      }
+                      className={`py-1 text-xs font-medium rounded transition-colors ${
+                        settings.regime === reg ? segActiveCls : segIdleCls
+                      }`}
+                    >
+                      {reg}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {!settings.regimeConfirmed && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ regimeConfirmed: true })}
+                  className="w-full text-left p-2.5 rounded-md bg-[#EBF1FF] border border-[#C6D5FA] text-slate-700 hover:bg-[#E1EAFE] dark:bg-[#10203E] dark:border-blue-500/40 dark:text-slate-200 dark:hover:bg-[#142950] text-[11.5px] leading-relaxed transition-colors"
+                >
+                  The validation regime ({settings.regime}) has not been confirmed yet. Tap here to confirm standard compliance rules.
+                </button>
+              )}
+            </div>
+
+            {/* POWER */}
+            <div className="space-y-2 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Power
+              </div>
+              <div className="grid grid-cols-3 items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">P, KW</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="1"
+                  value={settings.maxPowerKw}
+                  onChange={(e) =>
+                    onUpdateSettings({ maxPowerKw: Math.max(1, Number(e.target.value) || 1) })
+                  }
+                  className={`col-span-2 font-mono-tabular ${inputCls}`}
+                />
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 dark:text-slate-400">I, A</span>
+                <span className="font-mono-tabular text-slate-800 dark:text-slate-200">
+                  ≈ {maxCurrentA}
+                </span>
+              </div>
+            </div>
+
+            {/* ROUTING */}
+            <div className="space-y-2 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                  Routing
+                </span>
+                <span className="text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
+                  {settings.ambientTempC} °C · ×{settings.groupingFactor}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                    AMBIENT °C
+                  </span>
+                  <input
+                    type="number"
+                    min="15"
+                    max="55"
+                    value={settings.ambientTempC}
+                    onChange={(e) =>
+                      onUpdateSettings({ ambientTempC: Number(e.target.value) || 30 })
+                    }
+                    className={`w-full font-mono-tabular ${inputCls}`}
+                  />
+                </label>
+                <label>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                    GROUP FACTOR
+                  </span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0.5"
+                    max="1"
+                    value={settings.groupingFactor}
+                    onChange={(e) =>
+                      onUpdateSettings({ groupingFactor: Number(e.target.value) || 1 })
+                    }
+                    className={`w-full font-mono-tabular ${inputCls}`}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* FAULT SOURCE */}
+            <div className="space-y-2.5">
+              <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                Fault Source
+              </div>
+              <select
+                value={settings.faultMode}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    faultMode: e.target.value as PanelSettings['faultMode'],
+                  })
+                }
+                className={`w-full ${inputCls}`}
+              >
+                <option value="PSCC at origin">PSCC at origin</option>
+                <option value="Measured Ze">Measured Ze</option>
+              </select>
+
+              {settings.faultMode === 'PSCC at origin' ? (
+                <div className="grid grid-cols-3 items-center gap-2">
+                  <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    IK AT ORIGIN, KA
+                  </span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    value={settings.ikOriginKa}
+                    onChange={(e) =>
+                      onUpdateSettings({ ikOriginKa: Math.max(0.5, Number(e.target.value) || 6) })
+                    }
+                    className={`col-span-2 font-mono-tabular ${inputCls}`}
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 items-center gap-2">
+                  <span className="text-[10.5px] text-slate-500 dark:text-slate-400">ZE, OHM</span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0.05"
+                    value={settings.zeOhm}
+                    onChange={(e) =>
+                      onUpdateSettings({ zeOhm: Math.max(0.05, Number(e.target.value) || 0.35) })
+                    }
+                    className={`col-span-2 font-mono-tabular ${inputCls}`}
+                  />
+                </div>
+              )}
+
+              <div className="p-2.5 rounded-md bg-[#EBF1FF] border border-[#C6D5FA] text-slate-700 dark:bg-[#10203E] dark:border-blue-500/35 dark:text-slate-300 text-[11px] leading-relaxed">
+                Refines breaking capacity (Icu) and disconnection loop impedance (Zs) across all branch circuits.
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+    </aside>
+  );
+};

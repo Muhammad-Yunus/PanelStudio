@@ -1,0 +1,6 @@
+{
+  "name": "Panel Studio",
+  "description": "Electrical panel design, PLC pick-and-place automation wiring, signal validation, and real-time circuit simulation workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
