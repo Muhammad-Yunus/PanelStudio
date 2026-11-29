@@ -1,20 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Sparkles, Trash2, X } from 'lucide-react';
 import { BRAND_META } from '../data/catalog.ts';
 import {
   computeMinRequiredPanelMm,
   getActivePanelBounds,
   getPanelDimensionsMm,
+  getRailWidthLimits,
+  LAYOUT_DEVICE_HEIGHT,
+  LAYOUT_MOD_WIDTH,
+  LAYOUT_RAIL_LEFT_X,
   MAX_PANEL_HEIGHT_MM,
   MAX_PANEL_WIDTH_MM,
   MIN_PANEL_HEIGHT_MM,
   MIN_PANEL_WIDTH_MM,
+  type CanvasSelection,
 } from '../engine/antiOverlap.ts';
+import { findOptimalPanelDimensions } from '../engine/autoRelayout.ts';
 import type {
   BrandId,
   BusbarBlock,
   CableDuct,
   ComponentElectricalState,
+  DinRail,
   PanelComponent,
   PanelProject,
   PanelSettings,
@@ -29,17 +36,23 @@ interface RightInspectorProps {
   selectedWire: WireConnection | null;
   selectedBusbar: BusbarBlock | null;
   selectedDuct: CableDuct | null;
+  selectedRail: DinRail | null;
+  multiSelection: CanvasSelection;
   inspectorOpen: boolean;
   onCloseInspector: () => void;
   onDeselect: () => void;
   onUpdateSettings: (patch: Partial<PanelSettings>) => void;
+  onOptimizePanelSize?: () => void;
   onUpdateComponent: (id: string, patch: Partial<PanelComponent>) => void;
   onDeleteComponent: (id: string) => void;
   onUpdateWire: (id: string, patch: Partial<WireConnection>) => void;
   onDeleteWire: (id: string) => void;
+  onUpdateBusbar: (id: string, patch: Partial<BusbarBlock>) => void;
   onDeleteBusbar: (id: string) => void;
   onUpdateDuct: (id: string, patch: Partial<CableDuct>) => void;
   onDeleteDuct: (id: string) => void;
+  onUpdateRail: (id: string, patch: Partial<DinRail>) => void;
+  onDeleteRail: (id: string) => void;
 }
 
 const SOURCE_ROLES: Array<{ key: PanelComponent['sourceRole']; label: string; dotColor: string }> = [
@@ -60,24 +73,41 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   selectedWire,
   selectedBusbar,
   selectedDuct,
+  selectedRail,
+  multiSelection,
   inspectorOpen,
   onCloseInspector,
   onDeselect,
   onUpdateSettings,
+  onOptimizePanelSize,
   onUpdateComponent,
   onDeleteComponent,
   onUpdateWire,
   onDeleteWire,
+  onUpdateBusbar,
   onDeleteBusbar,
   onUpdateDuct,
   onDeleteDuct,
+  onUpdateRail,
+  onDeleteRail,
 }) => {
+  const optimalSizeResult = useMemo(() => findOptimalPanelDimensions(project, { preferVertical: true }), [project]);
+
   if (!inspectorOpen) return null;
 
   const { settings } = project;
   const dimsMm = getPanelDimensionsMm(project);
   const activeBounds = getActivePanelBounds(project);
   const minRequiredMm = computeMinRequiredPanelMm(project);
+  const bestOptimal = optimalSizeResult.best?.fits ? optimalSizeResult.best : null;
+  const hasSmallerOptimal =
+    bestOptimal !== null && bestOptimal.metrics.areaMm2 < dimsMm.widthMm * dimsMm.heightMm;
+  const multiTotalCount =
+    multiSelection.components.length +
+    multiSelection.rails.length +
+    multiSelection.ducts.length +
+    multiSelection.busbars.length;
+  const showMultiInspector = multiTotalCount > 1 && !selectedWire;
 
   const [draftWidthMm, setDraftWidthMm] = useState(String(dimsMm.widthMm));
   const [draftHeightMm, setDraftHeightMm] = useState(String(dimsMm.heightMm));
@@ -108,8 +138,78 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   return (
     <aside className="w-[296px] bg-[#F7FAFE] dark:bg-[#0F1623] border-l border-[#D6E0EE] dark:border-slate-800/90 flex flex-col h-full shrink-0 z-30 transition-colors">
+      {/* ================= MULTI-SELECTION INSPECTOR ================= */}
+      {showMultiInspector && (
+        <>
+          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Multi-Selection Group
+              </div>
+              <div className="text-[11px] text-indigo-600 dark:text-blue-400 font-mono-tabular">
+                {multiTotalCount} items selected
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDeselect}
+              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+              title="Clear selection (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-md bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800">
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                  Components
+                </div>
+                <div className="text-sm font-bold font-mono-tabular text-slate-800 dark:text-slate-100 mt-0.5">
+                  {multiSelection.components.length}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-md bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800">
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                  DIN Rails
+                </div>
+                <div className="text-sm font-bold font-mono-tabular text-slate-800 dark:text-slate-100 mt-0.5">
+                  {multiSelection.rails.length}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-md bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800">
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                  3.5cm Ducts
+                </div>
+                <div className="text-sm font-bold font-mono-tabular text-slate-800 dark:text-slate-100 mt-0.5">
+                  {multiSelection.ducts.length}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-md bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800">
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                  Busbars
+                </div>
+                <div className="text-sm font-bold font-mono-tabular text-slate-800 dark:text-slate-100 mt-0.5">
+                  {multiSelection.busbars.length}
+                </div>
+              </div>
+            </div>
+            <div className="p-2.5 rounded-md bg-[#EBF1FF] border border-[#C6D5FA] text-slate-700 dark:bg-[#10203E] dark:border-blue-500/35 dark:text-slate-300 text-[11px] leading-relaxed">
+              Drag any highlighted component, DIN rail, 3.5cm duct, or busbar on the canvas to shift the whole group cleanly within enclosure bounds. Use Shift+Click to add or remove items, or Esc to clear.
+            </div>
+            <button
+              type="button"
+              onClick={onDeselect}
+              className="w-full py-2 px-3 rounded-md bg-white hover:bg-[#EDF2FA] border border-[#D4DFED] text-slate-700 dark:bg-[#151F32] dark:hover:bg-slate-800 dark:border-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors"
+            >
+              Clear selection (Esc)
+            </button>
+          </div>
+        </>
+      )}
+
       {/* ================= WIRE INSPECTOR ================= */}
-      {selectedWire && !selectedComponent && (
+      {!showMultiInspector && selectedWire && !selectedComponent && (
         <>
           <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
             <div>
@@ -181,43 +281,73 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       )}
 
       {/* ================= BUSBAR INSPECTOR ================= */}
-      {selectedBusbar && !selectedComponent && !selectedWire && (
-        <>
-          <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
-            <div>
-              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                {selectedBusbar.label} Brass Busbar
+      {!showMultiInspector && selectedBusbar && !selectedComponent && !selectedWire && (() => {
+        const curOri: 'vertical' | 'horizontal' = selectedBusbar.orientation
+          ? selectedBusbar.orientation
+          : selectedBusbar.kind === 'PE'
+          ? 'vertical'
+          : 'horizontal';
+        return (
+          <>
+            <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+              <div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {selectedBusbar.label} Brass Busbar
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  {selectedBusbar.terminalsCount} screw terminals · {curOri}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-                {selectedBusbar.terminalsCount} screw terminals
-              </div>
+              <button
+                type="button"
+                onClick={onDeselect}
+                className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onDeselect}
-              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-3.5 space-y-3">
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Drag the busbar directly on the canvas to reposition it, or click any brass screw in Wiring mode to connect conductors.
-            </p>
-            <button
-              type="button"
-              onClick={() => onDeleteBusbar(selectedBusbar.id)}
-              className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete busbar
-            </button>
-          </div>
-        </>
-      )}
+            <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+              <div>
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                  Orientation
+                </span>
+                <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                  {(['vertical', 'horizontal'] as const).map((ori) => (
+                    <button
+                      key={ori}
+                      type="button"
+                      onClick={() => onUpdateBusbar(selectedBusbar.id, { orientation: ori })}
+                      className={`py-1 text-xs font-medium rounded capitalize transition-colors ${
+                        curOri === ori ? segActiveCls : segIdleCls
+                      }`}
+                    >
+                      {ori}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                <span>Position: ({Math.round(selectedBusbar.x)}, {Math.round(selectedBusbar.y)})</span>
+                <span>{dimsMm.widthMm}×{dimsMm.heightMm}mm</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Standard vertical busbars sit neatly along the far-left enclosure column before the vertical 3.5cm wiring duct. Drag directly on canvas to reposition, or click any brass screw in Wiring mode.
+              </p>
+              <button
+                type="button"
+                onClick={() => onDeleteBusbar(selectedBusbar.id)}
+                className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete busbar
+              </button>
+            </div>
+          </>
+        );
+      })()}
 
       {/* ================= 3.5CM DUCT INSPECTOR ================= */}
-      {selectedDuct && !selectedComponent && !selectedWire && !selectedBusbar && (
+      {!showMultiInspector && selectedDuct && !selectedComponent && !selectedWire && !selectedBusbar && (
         <>
           <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
             <div>
@@ -267,36 +397,21 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 ))}
               </div>
             </div>
-            <label className="block">
-              <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase mb-1">
-                <span>Length (px)</span>
-                <span className="font-mono-tabular">{selectedDuct.lengthPx}px</span>
+            <div className="space-y-1.5 pb-3 border-b border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                <span>Channel Length</span>
+                <span className="font-mono-tabular text-indigo-600 dark:text-blue-400">
+                  {selectedDuct.lengthPx}px · {Math.round(selectedDuct.lengthPx / 2)}mm
+                </span>
               </div>
-              {(() => {
-                const maxDuctLen = Math.max(
-                  160,
-                  selectedDuct.orientation === 'horizontal' ? activeBounds.w - 4 : activeBounds.h - 4
-                );
-                return (
-                  <>
-                    <input
-                      type="range"
-                      min={120}
-                      max={maxDuctLen}
-                      step={14}
-                      value={Math.min(selectedDuct.lengthPx, maxDuctLen)}
-                      onChange={(e) =>
-                        onUpdateDuct(selectedDuct.id, { lengthPx: Number(e.target.value) })
-                      }
-                      className="w-full accent-indigo-500"
-                    />
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-mono-tabular">
-                      Max inside {dimsMm.widthMm}×{dimsMm.heightMm}mm panel: {maxDuctLen}px
-                    </div>
-                  </>
-                );
-              })()}
-            </label>
+              <div className="flex items-center justify-between text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                <span>Position: ({Math.round(selectedDuct.x)}, {Math.round(selectedDuct.y)})</span>
+                <span>{dimsMm.widthMm}×{dimsMm.heightMm}mm</span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
+                Drag either end handle directly on the canvas to resize length, or drag the channel body to reposition and connect seamlessly with perpendicular ducts.
+              </p>
+            </div>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               Wires connected to DIN components automatically enter the nearest 3.5cm duct finger slot and route along parallel internal lanes.
             </p>
@@ -312,8 +427,203 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </>
       )}
 
+      {/* ================= DIN RAIL INSPECTOR ================= */}
+      {!showMultiInspector && selectedRail && !selectedComponent && !selectedWire && !selectedBusbar && !selectedDuct && (() => {
+        const railX = Math.round(selectedRail.x ?? LAYOUT_RAIL_LEFT_X);
+        const railY = Math.round(selectedRail.y);
+        const mountedOnRail = project.components.filter((c) => c.railId === selectedRail.id);
+        const usedMod = Number(mountedOnRail.reduce((sum, c) => sum + c.modules, 0).toFixed(1));
+        const widthLimits = getRailWidthLimits(project, selectedRail);
+        const minX = activeBounds.x + 15;
+        const maxX = Math.max(
+          minX,
+          Math.round(activeBounds.right - 15 - selectedRail.modulesCapacity * LAYOUT_MOD_WIDTH)
+        );
+        const minY = Math.round(activeBounds.y + LAYOUT_DEVICE_HEIGHT / 2 + 6);
+        const maxY = Math.max(
+          minY,
+          Math.round(activeBounds.bottom - LAYOUT_DEVICE_HEIGHT / 2 - 6)
+        );
+        const centeredX = Math.max(
+          minX,
+          Math.min(
+            maxX,
+            Math.round(activeBounds.x + (activeBounds.w - selectedRail.modulesCapacity * LAYOUT_MOD_WIDTH) / 2)
+          )
+        );
+        const canDeleteRail = project.rails.length > 1 && mountedOnRail.length === 0;
+
+        return (
+          <>
+            <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+              <div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  DIN Rail (35mm)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  {selectedRail.modulesCapacity} mod · {selectedRail.modulesCapacity * 18}mm · {usedMod}/{selectedRail.modulesCapacity} used
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onDeselect}
+                className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+              <label className="block">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                  Rail Label
+                </span>
+                <input
+                  type="text"
+                  value={selectedRail.name}
+                  onChange={(e) => onUpdateRail(selectedRail.id, { name: e.target.value })}
+                  className={`w-full ${inputCls}`}
+                />
+              </label>
+
+              <div className="space-y-2 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+                <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                  <span>Width (Modules)</span>
+                  <span className="font-mono-tabular text-indigo-600 dark:text-blue-400">
+                    {selectedRail.modulesCapacity}m · {selectedRail.modulesCapacity * 18}mm
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedRail.modulesCapacity <= widthLimits.minModules}
+                    onClick={() =>
+                      onUpdateRail(selectedRail.id, {
+                        modulesCapacity: Math.max(widthLimits.minModules, selectedRail.modulesCapacity - 1),
+                      })
+                    }
+                    className="w-7 h-7 rounded bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-[#EDF2FA] dark:hover:bg-slate-800"
+                    title="Decrease width by 1 module (18mm)"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    min={widthLimits.minModules}
+                    max={widthLimits.maxModules}
+                    step={1}
+                    value={Math.min(
+                      widthLimits.maxModules,
+                      Math.max(widthLimits.minModules, selectedRail.modulesCapacity)
+                    )}
+                    onChange={(e) =>
+                      onUpdateRail(selectedRail.id, { modulesCapacity: Number(e.target.value) })
+                    }
+                    className="flex-1 accent-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={selectedRail.modulesCapacity >= widthLimits.maxModules}
+                    onClick={() =>
+                      onUpdateRail(selectedRail.id, {
+                        modulesCapacity: Math.min(widthLimits.maxModules, selectedRail.modulesCapacity + 1),
+                      })
+                    }
+                    className="w-7 h-7 rounded bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-[#EDF2FA] dark:hover:bg-slate-800"
+                    title="Increase width by 1 module (18mm)"
+                  >
+                    +
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                  <span>Min: {widthLimits.minModules}m</span>
+                  <span>Max: {widthLimits.maxModules}m</span>
+                </div>
+              </div>
+
+              <div className="space-y-2 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                    Position (px)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateRail(selectedRail.id, { x: centeredX })}
+                    className="px-2 py-0.5 rounded bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800 text-[10px] font-medium text-indigo-600 dark:text-blue-400 hover:bg-[#EDF2FA] dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    Center X
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                      X ({minX}..{maxX})
+                    </span>
+                    <input
+                      type="number"
+                      min={minX}
+                      max={maxX}
+                      step={8}
+                      value={railX}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          onUpdateRail(selectedRail.id, { x: Math.round(val) });
+                        }
+                      }}
+                      className={`w-full font-mono-tabular ${inputCls}`}
+                    />
+                  </label>
+                  <label>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block mb-0.5">
+                      Y ({minY}..{maxY})
+                    </span>
+                    <input
+                      type="number"
+                      min={minY}
+                      max={maxY}
+                      step={8}
+                      value={railY}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          onUpdateRail(selectedRail.id, { y: Math.round(val) });
+                        }
+                      }}
+                      className={`w-full font-mono-tabular ${inputCls}`}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Drag the DIN rail directly on the canvas to reposition it horizontally or vertically, or drag its right-side blue handle to resize its module width. Anti-overlap prevents colliding with ducts, busbars, or other rails.
+              </p>
+
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  disabled={!canDeleteRail}
+                  onClick={() => onDeleteRail(selectedRail.id)}
+                  className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete DIN rail
+                </button>
+                {!canDeleteRail && (
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    {project.rails.length <= 1
+                      ? 'Panel must keep at least one DIN rail.'
+                      : `Move or delete the ${mountedOnRail.length} mounted component(s) before deleting this rail.`}
+                  </p>
+                )}
+              </div>
+            </div>
+          </>
+        );
+      })()}
+
       {/* ================= COMPONENT INSPECTOR ================= */}
-      {selectedComponent && (
+      {!showMultiInspector && selectedComponent && (
         <>
           <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
             <div className="flex items-center gap-2 min-w-0">
@@ -784,7 +1094,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       )}
 
       {/* ================= PANEL SETTINGS ================= */}
-      {!selectedComponent && !selectedWire && !selectedBusbar && !selectedDuct && (
+      {!showMultiInspector && !selectedComponent && !selectedWire && !selectedBusbar && !selectedDuct && !selectedRail && (
         <>
           <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -802,13 +1112,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
             {/* ENCLOSURE DIMENSIONS */}
             <div className="space-y-2.5 pb-3.5 border-b border-[#DFE7F2] dark:border-slate-800/80">
-              <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase truncate">
                   Enclosure Dimensions
                 </span>
-                <span className="text-[10.5px] font-mono-tabular text-indigo-600 dark:text-blue-400 font-semibold">
-                  {dimsMm.widthMm} × {dimsMm.heightMm} mm
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOptimizePanelSize && (
+                    <button
+                      type="button"
+                      onClick={onOptimizePanelSize}
+                      className="px-1.5 py-0.5 rounded bg-[#EBF1FF] hover:bg-[#DCE7FF] border border-[#C6D5FA] text-indigo-700 dark:bg-[#10203E] dark:hover:bg-[#162C54] dark:border-blue-500/40 dark:text-blue-300 text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap transition-colors"
+                      title="Automatically find and relayout into the smallest optimal standard enclosure"
+                    >
+                      <Sparkles className="w-2.5 h-2.5" />
+                      Auto-Fit
+                    </button>
+                  )}
+                  <span className="text-[10.5px] font-mono-tabular text-indigo-600 dark:text-blue-400 font-semibold whitespace-nowrap">
+                    {dimsMm.widthMm} × {dimsMm.heightMm} mm
+                  </span>
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <label>
@@ -874,10 +1197,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </div>
               <div className="flex flex-wrap gap-1">
                 {[
+                  { w: 300, h: 400 },
+                  { w: 400, h: 500 },
+                  { w: 400, h: 600 },
                   { w: 480, h: 360 },
                   { w: 620, h: 440 },
                   { w: 740, h: 500 },
-                  { w: 820, h: 540 },
                   { w: 1000, h: 640 },
                 ].map((sz) => {
                   const active = dimsMm.widthMm === sz.w && dimsMm.heightMm === sz.h;
@@ -897,8 +1222,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   );
                 })}
               </div>
+              {hasSmallerOptimal && bestOptimal && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOptimizePanelSize
+                      ? onOptimizePanelSize()
+                      : commitEnclosureDims(bestOptimal.metrics.widthMm, bestOptimal.metrics.heightMm)
+                  }
+                  className="w-full px-2 py-1.5 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 dark:border-emerald-500/35 dark:text-emerald-300 text-[10.5px] font-medium flex items-center justify-between gap-2 transition-colors"
+                  title="Compact panel and auto-relayout components cleanly"
+                >
+                  <span className="truncate">
+                    Optimal fit: {bestOptimal.metrics.widthMm}×{bestOptimal.metrics.heightMm}mm ({bestOptimal.metrics.railsCount}×{bestOptimal.metrics.modulesPerRail}m · {bestOptimal.metrics.railUtilizationPct}%)
+                  </span>
+                  <span className="font-semibold shrink-0">Apply</span>
+                </button>
+              )}
               <div className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 flex items-center justify-between">
-                <span>Min required: {minRequiredMm.widthMm}×{minRequiredMm.heightMm}mm</span>
+                <span>Reflow opt: {bestOptimal ? `${bestOptimal.metrics.widthMm}×${bestOptimal.metrics.heightMm}mm` : `${minRequiredMm.widthMm}×${minRequiredMm.heightMm}mm`}</span>
                 <span>{activeBounds.w}×{activeBounds.h}px</span>
               </div>
             </div>

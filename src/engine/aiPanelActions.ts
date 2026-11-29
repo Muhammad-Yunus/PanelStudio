@@ -1,16 +1,17 @@
 import { z } from 'zod';
 import { COMPONENT_CATALOG } from '../data/catalog.ts';
 import {
-  type ActivePanelBounds,
   checkPanelBoundaryOverflows,
   clampDuctToBounds,
   findNearestFreeSlotOnRail,
+  findOptimalNewBusbarPlacement,
+  findOptimalNewRailPlacement,
+  findSmartSlotForComponent,
   getActivePanelBounds,
   getPanelDimensionsMm,
   isDuctPositionValid,
   isRailWithinBounds,
   isSlotFreeOnRail,
-  LAYOUT_DUCT_WIDTH_PX,
   MAX_PANEL_HEIGHT_MM,
   MAX_PANEL_WIDTH_MM,
   maxFittingModulesOnRail,
@@ -21,7 +22,17 @@ import {
   resolveBusbarPosition,
   resolveDuctPosition,
 } from './antiOverlap.ts';
+import {
+  buildAutoDuctsForRails,
+  findOptimalPanelDimensions,
+  tryRelayoutToTargetSize,
+} from './autoRelayout.ts';
 import { getTerminalsForComponent } from './electricalSolver.ts';
+import {
+  connectWireRespectingBranchLimit,
+  getTerminalWireCount,
+  MAX_WIRES_PER_PORT,
+} from './smartWiring.ts';
 import type {
   BusbarBlock,
   CableDuct,
@@ -33,6 +44,8 @@ import type {
   WireConnection,
   WireType,
 } from '../types/panel.ts';
+
+export { buildAutoDuctsForRails };
 
 export const aiActionSchema = z.discriminatedUnion('type', [
   z.object({
@@ -105,6 +118,22 @@ export const aiActionSchema = z.discriminatedUnion('type', [
     rebuildCombBusbars: z.boolean().optional().default(true),
     rebuildDuctingFirst: z.boolean().optional().default(false),
   }),
+  z.object({
+    type: z.literal('relayout_panel'),
+    resizeToFit: z.boolean().optional().default(true),
+    optimizeSize: z.boolean().optional().default(false),
+    targetWidthMm: z.number().int().min(MIN_PANEL_WIDTH_MM).max(MAX_PANEL_WIDTH_MM).optional(),
+    targetHeightMm: z.number().int().min(MIN_PANEL_HEIGHT_MM).max(MAX_PANEL_HEIGHT_MM).optional(),
+    groupSimilar: z.boolean().optional().default(true),
+    rerouteWires: z.boolean().optional().default(true),
+  }),
+  z.object({
+    type: z.literal('optimize_panel_size'),
+    preferVertical: z.boolean().optional().default(true),
+    keepSpareCapacityPct: z.number().min(0).max(40).optional().default(0),
+    groupSimilar: z.boolean().optional().default(true),
+    rerouteWires: z.boolean().optional().default(true),
+  }),
 ]);
 
 export type AiPanelAction = z.infer<typeof aiActionSchema>;
@@ -113,83 +142,6 @@ const MOD_WIDTH = 52;
 
 function cloneProject(p: PanelProject): PanelProject {
   return JSON.parse(JSON.stringify(p)) as PanelProject;
-}
-
-export function buildAutoDuctsForRails(
-  rails: DinRail[],
-  includeVertical = true,
-  bounds?: ActivePanelBounds
-): CableDuct[] {
-  if (rails.length === 0) return [];
-  const minRailX = Math.min(...rails.map((r) => r.x ?? 95));
-  const maxRightX = Math.max(...rails.map((r) => (r.x ?? 95) + r.modulesCapacity * MOD_WIDTH));
-  const rawStartX = Math.max(bounds ? bounds.x + 4 : 18, minRailX - 42);
-  const rawRightX = bounds ? Math.min(bounds.right - 4, maxRightX + 26) : maxRightX + 26;
-  const hLen = Math.max(240, rawRightX - rawStartX);
-  const topY = Math.max(bounds ? bounds.y + 4 : 24, rails[0].y - 156);
-  const lastY = rails[rails.length - 1].y;
-  const rawBotY = lastY + 98;
-  const botY = bounds ? Math.min(bounds.bottom - LAYOUT_DUCT_WIDTH_PX - 4, rawBotY) : rawBotY;
-  const vLen = Math.max(120, botY + LAYOUT_DUCT_WIDTH_PX - topY);
-
-  const rawDucts: CableDuct[] = [
-    {
-      id: 'duct-ai-top',
-      label: 'Top Trunking',
-      orientation: 'horizontal',
-      x: rawStartX,
-      y: topY,
-      lengthPx: hLen,
-      widthMm: 35,
-    },
-  ];
-
-  for (let i = 0; i < rails.length - 1; i++) {
-    rawDucts.push({
-      id: `duct-ai-mid-${i + 1}`,
-      label: `Inter-Rail ${i + 1}`,
-      orientation: 'horizontal',
-      x: rawStartX,
-      y: rails[i].y + 102,
-      lengthPx: hLen,
-      widthMm: 35,
-    });
-  }
-
-  rawDucts.push({
-    id: 'duct-ai-bot',
-    label: 'Bottom Trunking',
-    orientation: 'horizontal',
-    x: rawStartX,
-    y: botY,
-    lengthPx: hLen,
-    widthMm: 35,
-  });
-
-  if (includeVertical) {
-    rawDucts.push(
-      {
-        id: 'duct-ai-left',
-        label: 'Left Riser',
-        orientation: 'vertical',
-        x: rawStartX,
-        y: topY,
-        lengthPx: vLen,
-        widthMm: 35,
-      },
-      {
-        id: 'duct-ai-right',
-        label: 'Right Riser',
-        orientation: 'vertical',
-        x: rawStartX + hLen - LAYOUT_DUCT_WIDTH_PX,
-        y: topY,
-        lengthPx: vLen,
-        widthMm: 35,
-      }
-    );
-  }
-
-  return bounds ? rawDucts.map((d) => clampDuctToBounds(d, bounds)) : rawDucts;
 }
 
 function findFreeSlotOnRail(
@@ -225,30 +177,32 @@ function ensureBusbar(
   );
   if (existing) return existing;
 
+  const optimal = findOptimalNewBusbarPlacement(project, kind, 6);
+  if (optimal) {
+    const newBus: BusbarBlock = {
+      id: `bus-ai-${kind.toLowerCase()}-${project.busbars.length + 1}`,
+      kind,
+      label,
+      x: optimal.x,
+      y: optimal.y,
+      terminalsCount: optimal.terminalsCount,
+      color,
+      orientation: optimal.orientation,
+    };
+    project.busbars.push(newBus);
+    return newBus;
+  }
+
   const bounds = getActivePanelBounds(project);
-  const lastY = project.rails[project.rails.length - 1]?.y ?? 456;
-  const maxRightX = Math.max(...project.rails.map((r) => (r.x ?? 95) + r.modulesCapacity * MOD_WIDTH));
   const draftBus: BusbarBlock = {
     id: `bus-ai-${kind.toLowerCase()}-${project.busbars.length + 1}`,
     kind,
     label,
-    x: Math.min(
-      bounds.right - 200,
-      Math.max(
-        bounds.x + 12,
-        kind === 'PE'
-          ? Math.max(520, maxRightX - 240)
-          : kind === 'DC24_PLUS'
-          ? 360
-          : kind === 'DC24_MINUS'
-          ? 540
-          : 120
-      )
-    ),
-    y: Math.min(bounds.bottom - 50, lastY + 165),
-    terminalsCount: 16,
+    x: bounds.x + 8,
+    y: bounds.y + 32,
+    terminalsCount: 6,
     color,
-    orientation: 'horizontal',
+    orientation: 'vertical',
   };
   const resolved = resolveBusbarPosition(project, draftBus);
   const newBus: BusbarBlock = { ...draftBus, x: resolved.x, y: resolved.y };
@@ -258,8 +212,11 @@ function ensureBusbar(
 
 function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): void {
   const components = project.components.filter((c) => c.type !== 'BLANKING_PLATE');
+  // Remove previously auto-created distribution busbars so repeated reroutes never accumulate duplicates
+  project.busbars = project.busbars.filter((b) => !b.id.startsWith('bus-dist-'));
+  project.wires = [];
+
   if (components.length === 0) {
-    project.wires = [];
     if (rebuildCombs) project.combBusbars = [];
     return;
   }
@@ -282,19 +239,6 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
   const dcPlusBus = needsDc ? ensureBusbar(project, 'DC24_PLUS', '+24V', 'red') : null;
   const dcMinusBus = needsDc ? ensureBusbar(project, 'DC24_MINUS', '0V', 'slate') : null;
 
-  // Ensure busbar terminal capacities fit
-  for (const b of project.busbars) {
-    b.terminalsCount = Math.max(b.terminalsCount, Math.min(38, components.length + 6));
-  }
-
-  const pinCounters: Record<string, number> = {};
-  const nextPin = (bus: BusbarBlock): string => {
-    const idx = pinCounters[bus.id] || 0;
-    pinCounters[bus.id] = idx + 1;
-    return `pin-${Math.min(bus.terminalsCount - 1, idx)}`;
-  };
-
-  const wires: WireConnection[] = [];
   const addWire = (
     fromId: string,
     fromTerminal: string,
@@ -303,15 +247,11 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     wireType: WireType,
     crossSectionMm2 = 2.5
   ) => {
-    wires.push({
-      id: `ai-w-${wires.length + 1}`,
-      fromId,
-      fromTerminal,
-      toId,
-      toTerminal,
-      wireType,
-      crossSectionMm2,
-    });
+    connectWireRespectingBranchLimit(
+      project,
+      { fromId, fromTerminal, toId, toTerminal, wireType, crossSectionMm2 },
+      { idPrefix: 'ai-w' }
+    );
   };
 
   const getPowerOut = (c: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
@@ -337,7 +277,7 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
 
   if (l1Bus) {
     const inL1 = getPowerIn(mainIncomer, 'L1');
-    if (inL1) addWire(l1Bus.id, nextPin(l1Bus), mainIncomer.id, inL1.id, 'L1', 6);
+    if (inL1) addWire(l1Bus.id, 'pin-0', mainIncomer.id, inL1.id, 'L1', 6);
   }
 
   const rcd = components.find((c) => c.type === 'RCD' && c.id !== mainIncomer.id);
@@ -349,13 +289,13 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     const inL1 = getPowerIn(rcd, 'L1');
     const inN = getPowerIn(rcd, 'N');
     if (outL1 && inL1) addWire(activeFeeder.id, outL1.id, rcd.id, inL1.id, 'L1', 6);
-    if (inN) addWire(nBus.id, nextPin(nBus), rcd.id, inN.id, 'N', 6);
+    if (inN) addWire(nBus.id, 'pin-0', rcd.id, inN.id, 'N', 6);
     rcd.sourceId = activeFeeder.id;
     activeFeeder = rcd;
   }
 
   const feederN = getPowerOut(activeFeeder, 'N');
-  if (feederN) addWire(activeFeeder.id, feederN.id, nBus.id, nextPin(nBus), 'N', 6);
+  if (feederN) addWire(activeFeeder.id, feederN.id, nBus.id, 'pin-0', 'N', 6);
 
   if (meter3p) {
     const terms = getTerminalsForComponent(meter3p);
@@ -364,15 +304,15 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     const l3 = terms.find((t) => t.side === 'top' && t.role === 'L3');
     const vn = terms.find((t) => t.side === 'top' && t.role === 'N');
     if (l1) {
-      if (l1Bus) addWire(l1Bus.id, nextPin(l1Bus), meter3p.id, l1.id, 'L1', 6);
+      if (l1Bus) addWire(l1Bus.id, 'pin-0', meter3p.id, l1.id, 'L1', 6);
       else {
         const out = getPowerOut(activeFeeder, 'L1');
         if (out) addWire(activeFeeder.id, out.id, meter3p.id, l1.id, 'L1', 6);
       }
     }
-    if (l2 && l2Bus) addWire(l2Bus.id, nextPin(l2Bus), meter3p.id, l2.id, 'L2', 6);
-    if (l3 && l3Bus) addWire(l3Bus.id, nextPin(l3Bus), meter3p.id, l3.id, 'L3', 6);
-    if (vn) addWire(nBus.id, nextPin(nBus), meter3p.id, vn.id, 'N', 4);
+    if (l2 && l2Bus) addWire(l2Bus.id, 'pin-0', meter3p.id, l2.id, 'L2', 6);
+    if (l3 && l3Bus) addWire(l3Bus.id, 'pin-0', meter3p.id, l3.id, 'L3', 6);
+    if (vn) addWire(nBus.id, 'pin-0', meter3p.id, vn.id, 'N', 4);
   }
 
   // Group branch MCBs/RCBOs/AFDDs per rail with optional comb busbars
@@ -422,7 +362,7 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
           const bL1 = getPowerIn(br, 'L1');
           if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, br.id, bL1.id, 'L1', 2.5);
           const bN = getPowerIn(br, 'N');
-          if (bN) addWire(nBus.id, nextPin(nBus), br.id, bN.id, 'N', 2.5);
+          if (bN) addWire(nBus.id, 'pin-0', br.id, bN.id, 'N', 2.5);
           br.sourceId = activeFeeder.id;
         }
       }
@@ -447,7 +387,7 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
           const bL1 = getPowerIn(br, 'L1');
           if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, br.id, bL1.id, 'L1', 2.5);
           const bN = getPowerIn(br, 'N');
-          if (bN) addWire(nBus.id, nextPin(nBus), br.id, bN.id, 'N', 2.5);
+          if (bN) addWire(nBus.id, 'pin-0', br.id, bN.id, 'N', 2.5);
           br.sourceId = activeFeeder.id;
         }
       }
@@ -464,13 +404,13 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     const inL = getPowerIn(m, 'L1');
     const inN = getPowerIn(m, 'N');
     if (inL) {
-      if (phaseBus) addWire(phaseBus.id, nextPin(phaseBus), m.id, inL.id, phaseType, 2.5);
+      if (phaseBus) addWire(phaseBus.id, 'pin-0', m.id, inL.id, phaseType, 2.5);
       else {
         const sup = getPowerOut(acSupply, 'L1');
         if (sup) addWire(acSupply.id, sup.id, m.id, inL.id, 'L1', 2.5);
       }
     }
-    if (inN) addWire(nBus.id, nextPin(nBus), m.id, inN.id, 'N', 2.5);
+    if (inN) addWire(nBus.id, 'pin-0', m.id, inN.id, 'N', 2.5);
   });
 
   // Wire PSUs
@@ -482,13 +422,13 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     const peIn = terms.find((t) => t.role === 'PE');
     const sup = getPowerOut(acSupply, 'L1');
     if (sup && lIn) addWire(acSupply.id, sup.id, psu.id, lIn.id, 'L1', 2.5);
-    if (nIn) addWire(nBus.id, nextPin(nBus), psu.id, nIn.id, 'N', 2.5);
-    if (peIn) addWire(psu.id, peIn.id, peBus.id, nextPin(peBus), 'PE', 2.5);
+    if (nIn) addWire(nBus.id, 'pin-0', psu.id, nIn.id, 'N', 2.5);
+    if (peIn) addWire(psu.id, peIn.id, peBus.id, 'pin-0', 'PE', 2.5);
     if (dcPlusBus && dcMinusBus) {
       const dcP = terms.find((t) => t.role === 'DC_PLUS');
       const dcM = terms.find((t) => t.role === 'DC_MINUS');
-      if (dcP) addWire(psu.id, dcP.id, dcPlusBus.id, nextPin(dcPlusBus), 'DC24', 2.5);
-      if (dcM) addWire(psu.id, dcM.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 2.5);
+      if (dcP) addWire(psu.id, dcP.id, dcPlusBus.id, 'pin-0', 'DC24', 2.5);
+      if (dcM) addWire(psu.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 2.5);
     }
     psu.sourceId = acSupply.id;
   }
@@ -507,14 +447,14 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     if (lIn && nIn) {
       const sup = getPowerOut(acSupply, 'L1');
       if (sup) addWire(acSupply.id, sup.id, plc.id, lIn.id, 'L1', 1.5);
-      addWire(nBus.id, nextPin(nBus), plc.id, nIn.id, 'N', 1.5);
-      if (peIn) addWire(plc.id, peIn.id, peBus.id, nextPin(peBus), 'PE', 1.5);
+      addWire(nBus.id, 'pin-0', plc.id, nIn.id, 'N', 1.5);
+      if (peIn) addWire(plc.id, peIn.id, peBus.id, 'pin-0', 'PE', 1.5);
     } else if (dcP && dcM && dcPlusBus && dcMinusBus) {
-      addWire(dcPlusBus.id, nextPin(dcPlusBus), plc.id, dcP.id, 'DC24', 1.5);
-      addWire(plc.id, dcM.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 1.5);
+      addWire(dcPlusBus.id, 'pin-0', plc.id, dcP.id, 'DC24', 1.5);
+      addWire(plc.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 1.5);
     }
     if (comTerm && dcPlusBus) {
-      addWire(dcPlusBus.id, nextPin(dcPlusBus), plc.id, comTerm.id, 'DC24', 1.5);
+      addWire(dcPlusBus.id, 'pin-0', plc.id, comTerm.id, 'DC24', 1.5);
     }
   }
 
@@ -524,15 +464,26 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     const vp = terms.find((t) => t.role === 'DC_PLUS');
     const vm = terms.find((t) => t.role === 'DC_MINUS');
     const fg = terms.find((t) => t.role === 'PE');
-    if (vp && dcPlusBus) addWire(dcPlusBus.id, nextPin(dcPlusBus), gw.id, vp.id, 'DC24', 0.75);
-    if (vm && dcMinusBus) addWire(gw.id, vm.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 0.75);
-    if (fg) addWire(gw.id, fg.id, peBus.id, nextPin(peBus), 'PE', 1.5);
+    if (vp && dcPlusBus) addWire(dcPlusBus.id, 'pin-0', gw.id, vp.id, 'DC24', 0.75);
+    if (vm && dcMinusBus) addWire(gw.id, vm.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
+    if (fg) addWire(gw.id, fg.id, peBus.id, 'pin-0', 'PE', 1.5);
     if (gw.type === 'MODBUS_GATEWAY') {
       const gwSig = terms.find((t) => t.role === 'SIGNAL');
-      const mTargets = [meter3p, meter1pList[0]].filter((m): m is PanelComponent => Boolean(m));
-      for (const mt of mTargets) {
-        const mSig = getTerminalsForComponent(mt).find((t) => t.role === 'SIGNAL');
-        if (mSig && gwSig) addWire(mt.id, mSig.id, gw.id, gwSig.id, 'SIGNAL', 0.75);
+      const mTargets = [meter3p, ...meter1pList.slice(0, 2)].filter((m): m is PanelComponent => Boolean(m));
+      if (gwSig && mTargets.length > 0) {
+        // Daisy-chain RS-485 meters cleanly into gateway (max 2 wires per RS-485 terminal)
+        for (let i = 0; i < mTargets.length; i++) {
+          const cur = mTargets[i];
+          const curSig = getTerminalsForComponent(cur).find((t) => t.role === 'SIGNAL');
+          if (!curSig) continue;
+          if (i + 1 < mTargets.length) {
+            const nxt = mTargets[i + 1];
+            const nxtSig = getTerminalsForComponent(nxt).find((t) => t.role === 'SIGNAL');
+            if (nxtSig) addWire(cur.id, curSig.id, nxt.id, nxtSig.id, 'SIGNAL', 0.75);
+          } else {
+            addWire(cur.id, curSig.id, gw.id, gwSig.id, 'SIGNAL', 0.75);
+          }
+        }
       }
     }
   }
@@ -547,17 +498,45 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
       const inL = terms.find((t) => t.side === 'top' && t.role === 'L1');
       const sup = getPowerOut(acSupply, 'L1');
       if (sup && inL) addWire(acSupply.id, sup.id, k.id, inL.id, 'L1', 1.5);
-      if (a2) addWire(k.id, a2.id, nBus.id, nextPin(nBus), 'N', 1.5);
+      if (a2) addWire(k.id, a2.id, nBus.id, 'pin-0', 'N', 1.5);
     } else if (a2 && dcMinusBus) {
-      addWire(k.id, a2.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 0.75);
+      addWire(k.id, a2.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
     }
     if (a1 && primaryPlc && plcDo.length > 0) {
-      addWire(primaryPlc.id, plcDo[doIdx % plcDo.length].id, k.id, a1.id, 'SIGNAL', 0.75);
+      const doTerm =
+        plcDo.find((t) => getTerminalWireCount(project.wires, primaryPlc.id, t.id) < MAX_WIRES_PER_PORT) ||
+        plcDo[doIdx % plcDo.length];
+      addWire(primaryPlc.id, doTerm.id, k.id, a1.id, 'SIGNAL', 0.75);
       doIdx++;
     }
   }
 
-  project.wires = wires;
+  // Compact sparse busbar pins sequentially and size each busbar adaptively to actual connections
+  for (const b of project.busbars) {
+    const usedIndices = new Set<number>();
+    for (const w of project.wires) {
+      if (w.fromId === b.id) {
+        const m = w.fromTerminal.match(/^pin-(\d+)$/);
+        if (m) usedIndices.add(Number(m[1]));
+      }
+      if (w.toId === b.id) {
+        const m = w.toTerminal.match(/^pin-(\d+)$/);
+        if (m) usedIndices.add(Number(m[1]));
+      }
+    }
+    const sorted = Array.from(usedIndices).sort((a, z) => a - z);
+    const remap = new Map<string, string>();
+    sorted.forEach((oldIdx, newIdx) => remap.set(`pin-${oldIdx}`, `pin-${newIdx}`));
+    for (const w of project.wires) {
+      if (w.fromId === b.id && remap.has(w.fromTerminal)) w.fromTerminal = remap.get(w.fromTerminal)!;
+      if (w.toId === b.id && remap.has(w.toTerminal)) w.toTerminal = remap.get(w.toTerminal)!;
+    }
+    b.terminalsCount = Math.max(4, Math.min(28, sorted.length + 2));
+    const resolved = resolveBusbarPosition(project, b, b.id);
+    b.x = resolved.x;
+    b.y = resolved.y;
+  }
+
   if (rebuildCombs) project.combBusbars = combBusbars;
 }
 
@@ -565,8 +544,6 @@ function autoWireSingleComponent(project: PanelProject, comp: PanelComponent): v
   const nBus = ensureBusbar(project, 'N', 'N', 'blue');
   const peBus = ensureBusbar(project, 'PE', 'PE', 'green');
   const terms = getTerminalsForComponent(comp);
-  const existingPinCount = project.wires.length;
-  const pin = (bus: BusbarBlock) => `pin-${(existingPinCount + 1) % Math.max(1, bus.terminalsCount)}`;
 
   const feeder =
     project.components.find(
@@ -575,15 +552,11 @@ function autoWireSingleComponent(project: PanelProject, comp: PanelComponent): v
   const plc = project.components.find((c) => c.id !== comp.id && c.type === 'PLC_CPU');
 
   const addW = (fromId: string, fromT: string, toId: string, toT: string, wireType: WireType, mm2 = 2.5) => {
-    project.wires.push({
-      id: `ai-w-${Date.now()}-${project.wires.length + 1}`,
-      fromId,
-      fromTerminal: fromT,
-      toId,
-      toTerminal: toT,
-      wireType,
-      crossSectionMm2: mm2,
-    });
+    connectWireRespectingBranchLimit(
+      project,
+      { fromId, fromTerminal: fromT, toId, toTerminal: toT, wireType, crossSectionMm2: mm2 },
+      { idPrefix: 'ai-w' }
+    );
   };
 
   if (comp.poles === '24VDC' || comp.type === 'MODBUS_GATEWAY' || comp.type === 'ETH_SWITCH') {
@@ -592,9 +565,9 @@ function autoWireSingleComponent(project: PanelProject, comp: PanelComponent): v
     const pTerm = terms.find((t) => t.role === 'DC_PLUS');
     const mTerm = terms.find((t) => t.role === 'DC_MINUS');
     const peTerm = terms.find((t) => t.role === 'PE');
-    if (pTerm) addW(dcP.id, pin(dcP), comp.id, pTerm.id, 'DC24', 0.75);
-    if (mTerm) addW(comp.id, mTerm.id, dcM.id, pin(dcM), 'DC0', 0.75);
-    if (peTerm) addW(comp.id, peTerm.id, peBus.id, pin(peBus), 'PE', 1.5);
+    if (pTerm) addW(dcP.id, 'pin-0', comp.id, pTerm.id, 'DC24', 0.75);
+    if (mTerm) addW(comp.id, mTerm.id, dcM.id, 'pin-0', 'DC0', 0.75);
+    if (peTerm) addW(comp.id, peTerm.id, peBus.id, 'pin-0', 'PE', 1.5);
   }
 
   const l1 = terms.find((t) => t.side === (comp.supplyDirection === 'bottom' ? 'bottom' : 'top') && t.role === 'L1');
@@ -606,21 +579,24 @@ function autoWireSingleComponent(project: PanelProject, comp: PanelComponent): v
       addW(feeder.id, fOut.id, comp.id, l1.id, 'L1', comp.cableCrossSectionMm2 || 2.5);
     }
   }
-  if (n) addW(nBus.id, pin(nBus), comp.id, n.id, 'N', comp.cableCrossSectionMm2 || 2.5);
+  if (n) addW(nBus.id, 'pin-0', comp.id, n.id, 'N', comp.cableCrossSectionMm2 || 2.5);
 
   const a1 = terms.find((t) => t.role === 'COIL_A1');
   const a2 = terms.find((t) => t.role === 'COIL_A2');
   if (a1 && plc) {
     const plcDo = getTerminalsForComponent(plc).filter((t) => t.role === 'DO');
     if (plcDo.length > 0) {
-      addW(plc.id, plcDo[project.wires.length % plcDo.length].id, comp.id, a1.id, 'SIGNAL', 0.75);
+      const freeDo =
+        plcDo.find((t) => getTerminalWireCount(project.wires, plc.id, t.id) < MAX_WIRES_PER_PORT) ||
+        plcDo[project.wires.length % plcDo.length];
+      addW(plc.id, freeDo.id, comp.id, a1.id, 'SIGNAL', 0.75);
     }
   }
   if (a2) {
-    if (comp.type === 'CONTACTOR') addW(comp.id, a2.id, nBus.id, pin(nBus), 'N', 1.5);
+    if (comp.type === 'CONTACTOR') addW(comp.id, a2.id, nBus.id, 'pin-0', 'N', 1.5);
     else {
       const dcM = ensureBusbar(project, 'DC24_MINUS', '0V', 'slate');
-      addW(comp.id, a2.id, dcM.id, pin(dcM), 'DC0', 0.75);
+      addW(comp.id, a2.id, dcM.id, 'pin-0', 'DC0', 0.75);
     }
   }
 }
@@ -640,10 +616,10 @@ export function applyAiPanelActions(
   for (const action of actions) {
     if (action.type === 'resize_panel') {
       const preResizeSnapshot = cloneProject(next);
-      const baseX = next.rails[0]?.x ?? 95;
-      const startY = next.rails[0]?.y ?? 186;
+      const baseX = next.rails[0]?.x ?? 120;
+      const startY = next.rails[0]?.y ?? 132;
       const targetRails = action.railCount ?? next.rails.length;
-      const targetCap = action.modulesPerRail ?? next.rails[0]?.modulesCapacity ?? 16;
+      const targetCap = action.modulesPerRail ?? next.rails[0]?.modulesCapacity ?? 8;
 
       if (action.phases) {
         next.settings.phases = action.phases;
@@ -664,7 +640,7 @@ export function applyAiPanelActions(
           : action.modulesPerRail !== undefined
           ? Math.max(
               next.settings.panelWidthMm,
-              Math.ceil((baseX + targetCap * MOD_WIDTH + 54) / PANEL_PX_PER_MM)
+              Math.ceil((baseX + targetCap * MOD_WIDTH + 40) / PANEL_PX_PER_MM)
             )
           : next.settings.panelWidthMm;
 
@@ -674,7 +650,7 @@ export function applyAiPanelActions(
           : action.railCount !== undefined
           ? Math.max(
               next.settings.panelHeightMm,
-              Math.ceil((startY + (targetRails - 1) * 270 + 76 + 170) / PANEL_PX_PER_MM)
+              Math.ceil((startY + (targetRails - 1) * 240 + 110) / PANEL_PX_PER_MM)
             )
           : next.settings.panelHeightMm;
 
@@ -687,133 +663,245 @@ export function applyAiPanelActions(
         Math.min(MAX_PANEL_HEIGHT_MM, Math.round(desiredHeightMm))
       );
 
+      const targetW = next.settings.panelWidthMm;
+      const targetH = next.settings.panelHeightMm;
       const bounds = getActivePanelBounds(next);
 
-      const rebuiltRails: DinRail[] = [];
-      for (let i = 0; i < targetRails; i++) {
-        const old = next.rails[i];
-        const railX = old?.x ?? baseX;
-        const candidateRail: DinRail = {
-          id: old?.id || `rail-${i + 1}`,
-          name: action.railNames?.[i] || old?.name || `Rail ${i + 1}`,
-          modulesCapacity: targetCap,
-          y: startY + i * 270,
-          x: railX,
-        };
-        const maxFit = maxFittingModulesOnRail(candidateRail, bounds);
-        if (maxFit >= 4) {
-          candidateRail.modulesCapacity = Math.min(targetCap, maxFit);
-        }
-        if (isRailWithinBounds(candidateRail, bounds)) {
-          rebuiltRails.push(candidateRail);
-        }
-      }
-
-      if (rebuiltRails.length === 0) {
-        Object.assign(next, preResizeSnapshot);
-        changeLog.push(
-          `Blocked resize_panel to ${desiredWidthMm}×${desiredHeightMm}mm: too small for DIN rails.`
-        );
-        continue;
-      }
-
-      next.rails = rebuiltRails;
-
-      // Place existing components strictly inside active enclosure bounds
-      const validRailIds = new Set(next.rails.map((r) => r.id));
-      let overflowBlocked = false;
-      const placed: PanelComponent[] = [];
-
-      if (action.reflowComponents) {
-        let rIdx = 0;
-        let cursor = 0;
-        for (const comp of next.components) {
-          while (
-            rIdx < next.rails.length &&
-            cursor + comp.modules > next.rails[rIdx].modulesCapacity + 0.01
-          ) {
-            rIdx++;
-            cursor = 0;
+      let directWorked = false;
+      if (!action.reflowComponents) {
+        const rebuiltRails: DinRail[] = [];
+        for (let i = 0; i < targetRails; i++) {
+          const old = next.rails[i];
+          const railX = old?.x ?? baseX;
+          const candidateRail: DinRail = {
+            id: old?.id || `rail-${i + 1}`,
+            name: action.railNames?.[i] || old?.name || `Rail ${i + 1}`,
+            modulesCapacity: targetCap,
+            y: startY + i * 240,
+            x: railX,
+          };
+          const maxFit = maxFittingModulesOnRail(candidateRail, bounds);
+          if (maxFit >= 4) {
+            candidateRail.modulesCapacity = Math.min(targetCap, maxFit);
           }
-          if (rIdx >= next.rails.length) {
-            overflowBlocked = true;
-            break;
+          if (isRailWithinBounds(candidateRail, bounds)) {
+            rebuiltRails.push(candidateRail);
           }
-          placed.push({
-            ...comp,
-            railId: next.rails[rIdx].id,
-            positionMod: cursor,
-          });
-          cursor += comp.modules;
         }
-      } else {
-        for (const comp of next.components) {
-          let targetRail = validRailIds.has(comp.railId)
-            ? next.rails.find((r) => r.id === comp.railId)!
-            : next.rails[next.rails.length - 1];
-          let slot = findNearestFreeSlotOnRail(
-            { settings: next.settings, rails: next.rails, components: placed, ducts: [], busbars: [] },
-            targetRail.id,
-            comp.modules,
-            comp.positionMod
-          );
-          if (slot === null) {
-            for (const candidateRail of next.rails) {
-              const s = findNearestFreeSlotOnRail(
-                { settings: next.settings, rails: next.rails, components: placed, ducts: [], busbars: [] },
-                candidateRail.id,
-                comp.modules,
-                0
-              );
-              if (s !== null) {
-                targetRail = candidateRail;
-                slot = s;
-                break;
+
+        if (rebuiltRails.length > 0) {
+          next.rails = rebuiltRails;
+          const validRailIds = new Set(next.rails.map((r) => r.id));
+          let overflowBlocked = false;
+          const placed: PanelComponent[] = [];
+
+          for (const comp of next.components) {
+            let targetRail = validRailIds.has(comp.railId)
+              ? next.rails.find((r) => r.id === comp.railId)!
+              : next.rails[next.rails.length - 1];
+            let slot = findNearestFreeSlotOnRail(
+              { settings: next.settings, rails: next.rails, components: placed, ducts: [], busbars: [] },
+              targetRail.id,
+              comp.modules,
+              comp.positionMod
+            );
+            if (slot === null) {
+              for (const candidateRail of next.rails) {
+                const s = findNearestFreeSlotOnRail(
+                  { settings: next.settings, rails: next.rails, components: placed, ducts: [], busbars: [] },
+                  candidateRail.id,
+                  comp.modules,
+                  0
+                );
+                if (s !== null) {
+                  targetRail = candidateRail;
+                  slot = s;
+                  break;
+                }
               }
             }
+            if (slot === null) {
+              overflowBlocked = true;
+              break;
+            }
+            placed.push({
+              ...comp,
+              railId: targetRail.id,
+              positionMod: slot,
+            });
           }
-          if (slot === null) {
-            overflowBlocked = true;
-            break;
+
+          if (!overflowBlocked) {
+            next.components = placed;
+            next.ducts = buildAutoDuctsForRails(next.rails, true, bounds);
+            const placedBusbars: BusbarBlock[] = [];
+            for (const b of next.busbars) {
+              const opt = findOptimalNewBusbarPlacement(
+                {
+                  settings: next.settings,
+                  rails: next.rails,
+                  components: next.components,
+                  ducts: next.ducts || [],
+                  busbars: placedBusbars,
+                },
+                b.kind,
+                b.terminalsCount
+              );
+              if (opt) {
+                placedBusbars.push({
+                  ...b,
+                  orientation: opt.orientation,
+                  x: opt.x,
+                  y: opt.y,
+                  terminalsCount: opt.terminalsCount,
+                });
+              } else {
+                const pos = resolveBusbarPosition(
+                  {
+                    settings: next.settings,
+                    rails: next.rails,
+                    components: next.components,
+                    ducts: next.ducts || [],
+                    busbars: placedBusbars,
+                  },
+                  b
+                );
+                placedBusbars.push({ ...b, x: pos.x, y: pos.y });
+              }
+            }
+            next.busbars = placedBusbars;
+            if (checkPanelBoundaryOverflows(next).length === 0) {
+              directWorked = true;
+            }
           }
-          placed.push({
-            ...comp,
-            railId: targetRail.id,
-            positionMod: slot,
-          });
         }
       }
 
-      if (overflowBlocked) {
-        Object.assign(next, preResizeSnapshot);
+      if (directWorked) {
         changeLog.push(
-          `Blocked resize_panel to ${desiredWidthMm}×${desiredHeightMm}mm: existing components would overflow active panel area.`
+          `Resized panel enclosure to ${bounds.widthMm}×${bounds.heightMm}mm (${next.rails.length} DIN rail(s) × ${next.rails[0]?.modulesCapacity ?? targetCap}m)`
         );
+      } else {
+        // Automatic intelligent re-layout across optimal rail/duct/busbar layout inside requested bounds
+        const relayout = tryRelayoutToTargetSize(preResizeSnapshot, targetW, targetH, {
+          groupSimilar: true,
+          requestedRailCount: action.railCount,
+          requestedModulesPerRail: action.modulesPerRail,
+          railNames: action.railNames,
+          adaptiveBusbarSize: true,
+        });
+        if (relayout.fits) {
+          relayout.project.settings = {
+            ...next.settings,
+            panelWidthMm: relayout.metrics.widthMm,
+            panelHeightMm: relayout.metrics.heightMm,
+          };
+          Object.assign(next, relayout.project);
+          changeLog.push(
+            `Resized & auto-relayouted enclosure to ${relayout.metrics.widthMm}×${relayout.metrics.heightMm}mm (${relayout.metrics.railsCount} DIN rail(s) × ${relayout.metrics.modulesPerRail}m, ${relayout.metrics.railUtilizationPct}% rail fill)`
+          );
+        } else {
+          const opt = findOptimalPanelDimensions(preResizeSnapshot, { preferVertical: true });
+          const suggested = opt.best
+            ? ` Smallest fitting standard enclosure: ${opt.best.metrics.widthMm}×${opt.best.metrics.heightMm}mm (${opt.best.metrics.railsCount}×${opt.best.metrics.modulesPerRail}m).`
+            : '';
+          Object.assign(next, preResizeSnapshot);
+          changeLog.push(
+            `Blocked resize_panel to ${targetW}×${targetH}mm: ${relayout.reason || 'components exceed target area.'}${suggested}`
+          );
+        }
+      }
+    }
+
+    if (action.type === 'relayout_panel') {
+      const curDims = getPanelDimensionsMm(next);
+      const explicitTarget =
+        typeof action.targetWidthMm === 'number' || typeof action.targetHeightMm === 'number';
+      const targetW = action.targetWidthMm ?? curDims.widthMm;
+      const targetH = action.targetHeightMm ?? curDims.heightMm;
+
+      let appliedResult: ReturnType<typeof tryRelayoutToTargetSize> | null = null;
+
+      if (action.optimizeSize) {
+        const opt = findOptimalPanelDimensions(next, {
+          preferVertical: true,
+          groupSimilar: action.groupSimilar,
+        });
+        appliedResult = opt.best;
+      } else {
+        const directRelayout = tryRelayoutToTargetSize(next, targetW, targetH, {
+          groupSimilar: action.groupSimilar,
+          adaptiveBusbarSize: true,
+        });
+        if (directRelayout.fits) {
+          appliedResult = directRelayout;
+        } else if (!explicitTarget && action.resizeToFit) {
+          const opt = findOptimalPanelDimensions(next, {
+            preferVertical: true,
+            groupSimilar: action.groupSimilar,
+          });
+          appliedResult = opt.best;
+        }
+      }
+
+      if (appliedResult && appliedResult.fits) {
+        Object.assign(next, appliedResult.project);
+        if (action.rerouteWires && next.components.length > 0) {
+          rerouteAllPanelWires(next, true);
+          const recheck = tryRelayoutToTargetSize(
+            next,
+            appliedResult.metrics.widthMm,
+            appliedResult.metrics.heightMm,
+            { groupSimilar: action.groupSimilar, adaptiveBusbarSize: true }
+          );
+          if (recheck.fits) Object.assign(next, recheck.project);
+        }
+        changeLog.push(
+          `Reorganized panel top-down (${appliedResult.metrics.widthMm}×${appliedResult.metrics.heightMm}mm, ${appliedResult.metrics.railsCount}×${appliedResult.metrics.modulesPerRail}m, ${appliedResult.metrics.railUtilizationPct}% rail fill, ${next.components.length} components grouped)`
+        );
+      } else {
+        changeLog.push(
+          `Could not relayout into ${targetW}×${targetH}mm without overflow; keeping existing enclosure.`
+        );
+      }
+    }
+
+    if (action.type === 'optimize_panel_size') {
+      const prevDims = getPanelDimensionsMm(next);
+      const opt = findOptimalPanelDimensions(next, {
+        preferVertical: action.preferVertical,
+        keepSpareCapacityPct: action.keepSpareCapacityPct,
+        groupSimilar: action.groupSimilar,
+      });
+
+      if (!opt.best || !opt.best.fits) {
+        changeLog.push('Could not find a fitting standard enclosure size for current components.');
         continue;
       }
 
-      next.components = placed;
-      next.ducts = buildAutoDuctsForRails(next.rails, true, bounds);
-      const lastRailY = next.rails[next.rails.length - 1]?.y ?? startY;
-      next.busbars = next.busbars.map((b) => {
-        const shiftedY =
-          b.orientation !== 'vertical' && b.y >= startY && b.y < lastRailY + 140
-            ? Math.min(bounds.bottom - 50, lastRailY + 165)
-            : b.y;
-        const pos = resolveBusbarPosition(
-          {
-            settings: next.settings,
-            rails: next.rails,
-            components: next.components,
-            ducts: next.ducts || [],
-            busbars: [],
-          },
-          { ...b, y: shiftedY }
+      Object.assign(next, opt.best.project);
+      if (action.rerouteWires && next.components.length > 0) {
+        rerouteAllPanelWires(next, true);
+        const stabilized = tryRelayoutToTargetSize(
+          next,
+          opt.best.metrics.widthMm,
+          opt.best.metrics.heightMm,
+          { groupSimilar: action.groupSimilar, adaptiveBusbarSize: true }
         );
-        return { ...b, x: pos.x, y: pos.y };
-      });
+        if (stabilized.fits) {
+          Object.assign(next, stabilized.project);
+        }
+      }
+
+      const finalDims = getPanelDimensionsMm(next);
+      const finalCap = next.rails.reduce((s, r) => s + r.modulesCapacity, 0);
+      const finalUsed = next.components.reduce((s, c) => s + c.modules, 0);
+      const finalFill = finalCap > 0 ? Math.round((finalUsed / finalCap) * 100) : 0;
+      const modsPerRail = next.rails[0]?.modulesCapacity ?? opt.best.metrics.modulesPerRail;
+      const testedFittingCount = opt.testedCandidates.filter((c) => c.fits).length;
+
       changeLog.push(
-        `Resized panel enclosure to ${bounds.widthMm}×${bounds.heightMm}mm (${next.rails.length} DIN rail(s) × ${next.rails[0]?.modulesCapacity ?? targetCap}m)`
+        `Optimized enclosure from ${prevDims.widthMm}×${prevDims.heightMm}mm to ${finalDims.widthMm}×${finalDims.heightMm}mm (${next.rails.length} DIN rail(s) × ${modsPerRail}m, ${finalFill}% fill; evaluated ${opt.testedCandidates.length} standard sizes, ${testedFittingCount} fitting)`
       );
     }
 
@@ -834,60 +922,45 @@ export function applyAiPanelActions(
 
         for (let i = 0; i < req.qty; i++) {
           const mods = req.modules ?? cat.defaultModules;
-          let targetRail =
+          const requestedRail =
             typeof req.railIndex === 'number' && next.rails[req.railIndex]
               ? next.rails[req.railIndex]
-              : next.rails[0];
+              : undefined;
 
-          let pos = targetRail
-            ? findFreeSlotOnRail(
-                next,
-                targetRail,
-                mods,
-                i === 0 ? req.positionMod : undefined
-              )
-            : null;
+          let smart = findSmartSlotForComponent(
+            next,
+            cat.type,
+            mods,
+            requestedRail?.id,
+            i === 0 ? req.positionMod : undefined
+          );
 
-          if (pos === null) {
-            for (const candidateRail of next.rails) {
-              const candidatePos = findFreeSlotOnRail(next, candidateRail, mods);
-              if (candidatePos !== null) {
-                targetRail = candidateRail;
-                pos = candidatePos;
-                break;
-              }
-            }
-          }
+          let targetRail = smart
+            ? next.rails.find((r) => r.id === smart.railId)
+            : requestedRail || next.rails[0];
+          let pos: number | null = smart ? smart.posMod : null;
 
           if (pos === null) {
-            // Only add an expansion rail if it fits strictly inside active enclosure bounds
-            const newRailNum = next.rails.length + 1;
-            const prevRail = next.rails[next.rails.length - 1];
-            const candidateRail: DinRail = {
-              id: `rail-${newRailNum}`,
-              name: `Rail ${newRailNum} — AI Expansion`,
-              modulesCapacity: prevRail?.modulesCapacity ?? 16,
-              y: (prevRail?.y ?? 186) + 270,
-              x: prevRail?.x ?? 95,
-            };
-            const maxFit = maxFittingModulesOnRail(candidateRail, bounds);
-            if (maxFit >= Math.ceil(mods)) {
-              candidateRail.modulesCapacity = Math.min(candidateRail.modulesCapacity, maxFit);
-            }
-
-            if (isRailWithinBounds(candidateRail, bounds) && candidateRail.modulesCapacity >= mods) {
+            const optRail = findOptimalNewRailPlacement(next);
+            if (optRail && optRail.modulesCapacity >= mods) {
+              const newRailNum = next.rails.length + 1;
+              const candidateRail: DinRail = {
+                id: `rail-${newRailNum}`,
+                name: `Rail ${newRailNum} — AI Expansion`,
+                modulesCapacity: optRail.modulesCapacity,
+                y: optRail.y,
+                x: optRail.x,
+              };
               const candidateRails = [...next.rails, candidateRail];
-              const candidateDucts = buildAutoDuctsForRails(candidateRails, true, bounds);
               const overflowCheck = checkPanelBoundaryOverflows({
                 settings: next.settings,
                 rails: candidateRails,
                 components: next.components,
-                ducts: candidateDucts,
+                ducts: next.ducts || [],
                 busbars: next.busbars,
               });
               if (overflowCheck.length === 0) {
                 next.rails = candidateRails;
-                next.ducts = candidateDucts;
                 targetRail = candidateRail;
                 pos = 0;
               }

@@ -1206,8 +1206,8 @@ export const PRESET_PLC_PICK_PLACE: PanelProject = {
 
 export const PRESET_EMPTY_PANEL: PanelProject = {
   id: 'preset-empty',
-  name: 'New 1-phase Panel',
-  description: 'Clean DIN-rail enclosure ready for custom design.',
+  name: 'New Vertical Panel (30×40cm)',
+  description: 'Standard 300×400mm vertical enclosure with left busbar zone, 3.5cm vertical ducting, and top-down DIN rails.',
   settings: {
     preset: '1ph 230V · TN-C-S',
     phases: 1,
@@ -1223,16 +1223,16 @@ export const PRESET_EMPTY_PANEL: PanelProject = {
     faultMode: 'PSCC at origin',
     ikOriginKa: 6,
     zeOhm: 0.35,
-    panelWidthMm: 520,
-    panelHeightMm: 360,
+    panelWidthMm: 300,
+    panelHeightMm: 400,
   },
   rails: [
-    { id: 'rail-1', name: 'Rail 1', modulesCapacity: 16, y: 186 },
-    { id: 'rail-2', name: 'Rail 2', modulesCapacity: 16, y: 456 },
+    { id: 'rail-1', name: 'Rail 1', modulesCapacity: 8, x: 120, y: 132 },
+    { id: 'rail-2', name: 'Rail 2', modulesCapacity: 8, x: 120, y: 374 },
   ],
   ducts: [
-    { id: 'duct-empty-mid', label: 'Center Trunking', orientation: 'horizontal', x: 18, y: 300, lengthPx: 940, widthMm: 35 },
-    { id: 'duct-empty-left', label: 'Left Riser', orientation: 'vertical', x: 18, y: 90, lengthPx: 460, widthMm: 35 },
+    { id: 'duct-empty-left', label: 'Left Riser', orientation: 'vertical', x: 54, y: 20, lengthPx: 760, widthMm: 35 },
+    { id: 'duct-empty-mid', label: 'Center Trunking', orientation: 'horizontal', x: 54, y: 232, lengthPx: 526, widthMm: 35 },
   ],
   components: [],
   busbars: [],

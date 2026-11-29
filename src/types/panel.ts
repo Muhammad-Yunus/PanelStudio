@@ -79,6 +79,7 @@ export interface TerminalDef {
   side: 'top' | 'bottom';
   slotOffset: number; // module units from component left edge
   role: TerminalRole;
+  tier?: 0 | 1; // 0 = outer edge row (default), 1 = inner staggered row for dense terminal strips
 }
 
 export interface CatalogItem {

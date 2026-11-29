@@ -1,6 +1,7 @@
 import {
   clampDuctToBounds,
   ENCLOSURE_PAD_PX,
+  findOptimalNewBusbarPlacement,
   getActivePanelBounds,
   MAX_PANEL_HEIGHT_MM,
   MAX_PANEL_WIDTH_MM,
@@ -10,6 +11,11 @@ import {
   resolveAllOverlaps,
 } from './antiOverlap.ts';
 import { getTerminalsForComponent } from './electricalSolver.ts';
+import {
+  connectWireRespectingBranchLimit,
+  getTerminalWireCount,
+  MAX_WIRES_PER_PORT,
+} from './smartWiring.ts';
 import type {
   BusbarBlock,
   CableDuct,
@@ -18,12 +24,11 @@ import type {
   DinRail,
   PanelComponent,
   PanelProject,
-  WireConnection,
   WireType,
 } from '../types/panel.ts';
 
 export interface EnclosureSizeOption {
-  id: 'compact-12' | 'standard-16' | 'industrial-18' | 'wide-24';
+  id: 'vertical-std' | 'compact-12' | 'standard-16' | 'industrial-18' | 'wide-24';
   label: string;
   dimensionsMm: string;
   widthMm: number;
@@ -34,6 +39,16 @@ export interface EnclosureSizeOption {
 }
 
 export const ENCLOSURE_SIZES: EnclosureSizeOption[] = [
+  {
+    id: 'vertical-std',
+    label: 'Vertical Standard',
+    dimensionsMm: '300 × 400 mm',
+    widthMm: 300,
+    heightMm: 400,
+    modulesPerRail: 8,
+    recommendedRails: 2,
+    description: 'Default 30×40cm vertical enclosure (left busbar & duct, 8 mod/rail)',
+  },
   {
     id: 'compact-12',
     label: 'Compact Box',
@@ -97,15 +112,15 @@ export interface WizardConfig {
 }
 
 const MOD_WIDTH = 52;
-const RAIL_LEFT_X = 95;
-const RAIL_START_Y = 186;
-const RAIL_STEP_Y = 270;
+const RAIL_LEFT_X = 120;
+const RAIL_START_Y = 132;
+const RAIL_STEP_Y = 240;
 
 export function getWizardEnclosureMm(config: Pick<WizardConfig, 'enclosureId' | 'panelWidthMm' | 'panelHeightMm'>): {
   widthMm: number;
   heightMm: number;
 } {
-  const preset = ENCLOSURE_SIZES.find((e) => e.id === config.enclosureId) || ENCLOSURE_SIZES[1];
+  const preset = ENCLOSURE_SIZES.find((e) => e.id === config.enclosureId) || ENCLOSURE_SIZES[0];
   const widthMm = Math.max(
     MIN_PANEL_WIDTH_MM,
     Math.min(MAX_PANEL_WIDTH_MM, Math.round(config.panelWidthMm || preset.widthMm))
@@ -125,11 +140,12 @@ export function computeWizardLimits(widthMm: number, heightMm: number): {
   const heightPx = heightMm * PANEL_PX_PER_MM;
   const boundsRight = widthPx - ENCLOSURE_PAD_PX;
   const boundsBottom = heightPx - ENCLOSURE_PAD_PX;
-  // Leave space for right 3.5cm vertical duct + end-clamp margin
-  const usableRailWidthPx = Math.max(MOD_WIDTH * 4, boundsRight - 66 - RAIL_LEFT_X);
+  // Reserve left vertical busbar column (x=20..48) + vertical 3.5cm riser (x=54..96) -> rail starts at 120px
+  const rightReserve = widthMm >= 520 ? 64 : 22;
+  const usableRailWidthPx = Math.max(MOD_WIDTH * 4, boundsRight - rightReserve - RAIL_LEFT_X);
   const maxModulesPerRail = Math.max(4, Math.floor(usableRailWidthPx / MOD_WIDTH));
-  // Reserve space below last rail for bottom 3.5cm duct + bottom busbar bank (min ~165px)
-  const usableBottomForRailCenter = boundsBottom - 205;
+  // Each rail uses 152px height around rail center (rail.y + 82 <= boundsBottom)
+  const usableBottomForRailCenter = boundsBottom - 90;
   const maxRails = Math.max(
     1,
     Math.min(6, Math.floor((usableBottomForRailCenter - RAIL_START_Y) / RAIL_STEP_Y) + 1)
@@ -156,60 +172,59 @@ function isAutomationTier(item: CatalogItem): boolean {
 
 function buildAutoDucts(rails: DinRail[], widthMm: number, heightMm: number): CableDuct[] {
   const sheetWidth = widthMm * PANEL_PX_PER_MM;
-  const rightMarginX = sheetWidth - ENCLOSURE_PAD_PX - 4;
-  const leftX = Math.max(ENCLOSURE_PAD_PX + 4, 18);
-  const hLen = Math.max(200, rightMarginX - leftX);
-  const topY = Math.max(ENCLOSURE_PAD_PX + 4, 26);
+  const sheetHeight = heightMm * PANEL_PX_PER_MM;
+  const rightMarginX = sheetWidth - ENCLOSURE_PAD_PX - 6;
+  // Reserve far-left column (x=18..48) for vertical busbars, then vertical 3.5cm duct at x=54
+  const leftDuctX = 54;
+  const hLen = Math.max(200, rightMarginX - leftDuctX);
+  const topY = ENCLOSURE_PAD_PX + 6;
   const lastRailY = rails[rails.length - 1]?.y ?? RAIL_START_Y;
-  const maxBotY = heightMm * PANEL_PX_PER_MM - ENCLOSURE_PAD_PX - 46;
-  const botY = Math.min(maxBotY, lastRailY + 100);
-  const vLen = Math.max(120, botY + 42 - topY);
+  const maxBotY = sheetHeight - ENCLOSURE_PAD_PX - 48;
+  const botDuctY = Math.min(maxBotY, lastRailY + 100);
+  const canFitBottomDuct = botDuctY >= lastRailY + 84;
+  const vEndY = Math.max(topY + 160, Math.min(sheetHeight - ENCLOSURE_PAD_PX - 6, canFitBottomDuct ? botDuctY + 42 : lastRailY + 80));
+  const vLen = vEndY - topY;
   const rightX = rightMarginX - 42;
 
   const ducts: CableDuct[] = [
     {
-      id: 'duct-wiz-top',
-      label: 'Top Trunking',
-      orientation: 'horizontal',
-      x: leftX,
+      id: 'duct-wiz-left',
+      label: 'Left Riser',
+      orientation: 'vertical',
+      x: leftDuctX,
       y: topY,
-      lengthPx: hLen,
+      lengthPx: vLen,
       widthMm: 35,
     },
   ];
 
   for (let i = 0; i < rails.length - 1; i++) {
+    const gapMid = Math.round((rails[i].y + rails[i + 1].y) / 2 - 21);
     ducts.push({
       id: `duct-wiz-mid-${i + 1}`,
       label: `Inter-Rail ${i + 1}`,
       orientation: 'horizontal',
-      x: leftX,
-      y: rails[i].y + 102,
+      x: leftDuctX,
+      y: gapMid,
       lengthPx: hLen,
       widthMm: 35,
     });
   }
 
-  ducts.push(
-    {
+  if (canFitBottomDuct) {
+    ducts.push({
       id: 'duct-wiz-bot',
       label: 'Bottom Trunking',
       orientation: 'horizontal',
-      x: leftX,
-      y: botY,
+      x: leftDuctX,
+      y: botDuctY,
       lengthPx: hLen,
       widthMm: 35,
-    },
-    {
-      id: 'duct-wiz-left',
-      label: 'Left Riser',
-      orientation: 'vertical',
-      x: leftX,
-      y: topY,
-      lengthPx: vLen,
-      widthMm: 35,
-    },
-    {
+    });
+  }
+
+  if (widthMm >= 520) {
+    ducts.push({
       id: 'duct-wiz-right',
       label: 'Right Riser',
       orientation: 'vertical',
@@ -217,8 +232,8 @@ function buildAutoDucts(rails: DinRail[], widthMm: number, heightMm: number): Ca
       y: topY,
       lengthPx: vLen,
       widthMm: 35,
-    }
-  );
+    });
+  }
 
   return ducts;
 }
@@ -409,11 +424,47 @@ export function generateWizardWithReport(
   const rawDucts = config.autoDucting ? buildAutoDucts(rails, widthMm, heightMm) : [];
   const ducts = rawDucts.map((d) => clampDuctToBounds(d, activeBounds));
 
-  // Build Busbars (PE, N, and +24V / 0V when DC/PLC hardware is present) inside bottom bay
-  const sheetWidth = widthMm * PANEL_PX_PER_MM;
-  const lastRailY = rails[rails.length - 1]?.y ?? RAIL_START_Y;
-  const maxBusY = Math.max(activeBounds.y + 8, activeBounds.bottom - 44);
-  const busY = Math.min(maxBusY, config.autoDucting ? lastRailY + 165 : lastRailY + 145);
+  // Place Busbars vertically along left column (far left -> duct -> DIN rails)
+  const busbars: BusbarBlock[] = [];
+  const placeWizBusbar = (
+    id: string,
+    kind: BusbarBlock['kind'],
+    label: string,
+    color: BusbarBlock['color'],
+    requestedTerms: number
+  ): BusbarBlock => {
+    const partial = {
+      settings: { panelWidthMm: widthMm, panelHeightMm: heightMm },
+      rails,
+      components,
+      ducts,
+      busbars,
+    };
+    const best = findOptimalNewBusbarPlacement(partial, kind, requestedTerms);
+    const blk: BusbarBlock = best
+      ? {
+          id,
+          kind,
+          label,
+          orientation: best.orientation,
+          x: best.x,
+          y: best.y,
+          terminalsCount: best.terminalsCount,
+          color,
+        }
+      : {
+          id,
+          kind,
+          label,
+          orientation: 'vertical',
+          x: 22,
+          y: 42 + busbars.length * 140,
+          terminalsCount: Math.min(6, requestedTerms),
+          color,
+        };
+    busbars.push(blk);
+    return blk;
+  };
 
   const needsDcBus = components.some(
     (c) =>
@@ -429,83 +480,54 @@ export function generateWizardWithReport(
       c.type === 'ESTOP_STATION'
   );
 
-  const busWidthPx = (count: number) => count * 18 + 10;
-  const nTerms = Math.max(6, Math.min(18, components.length + 4));
-  const peTerms = Math.max(6, Math.min(14, components.length + 2));
-  const dcTerms = Math.max(6, Math.min(12, components.length + 2));
+  const nTerms = Math.max(5, Math.min(10, components.length + 3));
+  const peTerms = Math.max(5, Math.min(10, components.length + 2));
+  const dcTerms = Math.max(4, Math.min(8, components.length + 2));
 
-  let busCursorX = 72;
-  const nBus: BusbarBlock = {
-    id: 'bus-n-wiz',
-    kind: 'N',
-    label: 'N',
-    x: busCursorX,
-    y: busY,
-    terminalsCount: nTerms,
-    color: 'blue',
-    orientation: 'horizontal',
-  };
-  busCursorX += busWidthPx(nTerms) + 24;
+  const peBus = placeWizBusbar('bus-pe-wiz', 'PE', 'PE', 'green', peTerms);
+  const nBus = placeWizBusbar('bus-n-wiz', 'N', 'N', 'blue', nTerms);
 
   let dcPlusBus: BusbarBlock | null = null;
   let dcMinusBus: BusbarBlock | null = null;
-
-  const busbars: BusbarBlock[] = [nBus];
-
   if (needsDcBus) {
-    dcPlusBus = {
-      id: 'bus-24p-wiz',
-      kind: 'DC24_PLUS',
-      label: '+24V',
-      x: busCursorX,
-      y: busY,
-      terminalsCount: dcTerms,
-      color: 'red',
-      orientation: 'horizontal',
-    };
-    busCursorX += busWidthPx(dcTerms) + 24;
-
-    dcMinusBus = {
-      id: 'bus-24m-wiz',
-      kind: 'DC24_MINUS',
-      label: '0V',
-      x: busCursorX,
-      y: busY,
-      terminalsCount: dcTerms,
-      color: 'slate',
-      orientation: 'horizontal',
-    };
-    busCursorX += busWidthPx(dcTerms) + 24;
-
-    busbars.push(dcPlusBus, dcMinusBus);
+    dcPlusBus = placeWizBusbar('bus-24p-wiz', 'DC24_PLUS', '+24V', 'red', dcTerms);
+    dcMinusBus = placeWizBusbar('bus-24m-wiz', 'DC24_MINUS', '0V', 'slate', dcTerms);
   }
-
-  const maxPeX = Math.max(72, activeBounds.right - busWidthPx(peTerms) - 24);
-  const peBus: BusbarBlock = {
-    id: 'bus-pe-wiz',
-    kind: 'PE',
-    label: 'PE',
-    x: Math.min(maxPeX, Math.max(busCursorX, Math.round(sheetWidth * 0.62))),
-    y: busY,
-    terminalsCount: peTerms,
-    color: 'green',
-    orientation: 'horizontal',
-  };
-  busbars.push(peBus);
 
   // Auto Wiring & Comb Busbars
   const combBusbars: CombBusbar[] = [];
-  const wires: WireConnection[] = [];
+  const draftProject: PanelProject = {
+    id: `wiz-proj-${Date.now()}`,
+    name: config.projectName.trim() || 'Custom Control Panel',
+    description: `${widthMm}×${heightMm}mm · ${rails.length}-rail (${modulesPerRail} mod/rail) panel with ${components.length} components${config.autoDucting ? ' & 3.5cm ducting' : ''}.`,
+    settings: {
+      preset: `${config.phases}ph ${config.phases === 3 ? 400 : 230}V · ${config.grounding}`,
+      panelWidthMm: widthMm,
+      panelHeightMm: heightMm,
+      phases: config.phases,
+      voltageV: config.phases === 3 ? 400 : 230,
+      grounding: config.grounding,
+      penSection: 'Input',
+      frequencyHz: 50,
+      regime: 'IEC',
+      regimeConfirmed: true,
+      maxPowerKw: config.maxPowerKw,
+      ambientTempC: 30,
+      groupingFactor: 1.0,
+      faultMode: 'PSCC at origin',
+      ikOriginKa: 6,
+      zeOhm: 0.35,
+    },
+    rails,
+    ducts,
+    components,
+    busbars,
+    combBusbars,
+    wires: [],
+    plcProgram: [],
+  };
 
   if (config.autoWiring && components.length > 0) {
-    const pinCounters: Record<string, number> = {};
-    const nextPin = (bus: BusbarBlock): string => {
-      const idx = pinCounters[bus.id] || 0;
-      pinCounters[bus.id] = idx + 1;
-      const clamped = Math.min(bus.terminalsCount - 1, idx);
-      return `pin-${clamped}`;
-    };
-
     const addWire = (
       fromId: string,
       fromTerminal: string,
@@ -514,15 +536,11 @@ export function generateWizardWithReport(
       wireType: WireType,
       crossSectionMm2 = 2.5
     ) => {
-      wires.push({
-        id: `ww-${wires.length + 1}`,
-        fromId,
-        fromTerminal,
-        toId,
-        toTerminal,
-        wireType,
-        crossSectionMm2,
-      });
+      connectWireRespectingBranchLimit(
+        draftProject,
+        { fromId, fromTerminal, toId, toTerminal, wireType, crossSectionMm2 },
+        { idPrefix: 'ww' }
+      );
     };
 
     // Identify main incomer & upstream distribution spine
@@ -578,7 +596,7 @@ export function generateWizardWithReport(
         if (fromN) {
           addWire(fromComp.id, fromN.id, toComp.id, toN.id, 'N', mm2);
         } else {
-          addWire(nBus.id, nextPin(nBus), toComp.id, toN.id, 'N', mm2);
+          addWire(nBus.id, 'pin-0', toComp.id, toN.id, 'N', mm2);
         }
       }
     };
@@ -597,10 +615,10 @@ export function generateWizardWithReport(
       const sN = getPowerInputTerminal(spd, 'N');
       if (sN) {
         if (fN) addWire(activeFeeder.id, fN.id, spd.id, sN.id, 'N', 6);
-        else addWire(nBus.id, nextPin(nBus), spd.id, sN.id, 'N', 6);
+        else addWire(nBus.id, 'pin-0', spd.id, sN.id, 'N', 6);
       }
       const sPe = getTerminalsForComponent(spd).find((t) => t.role === 'PE');
-      if (sPe) addWire(spd.id, sPe.id, peBus.id, nextPin(peBus), 'PE', 6);
+      if (sPe) addWire(spd.id, sPe.id, peBus.id, 'pin-0', 'PE', 6);
     }
 
     if (rcds.length > 0) {
@@ -616,7 +634,7 @@ export function generateWizardWithReport(
     // Reserve main bus feeder N connection from activeFeeder N output
     const feederN = getPowerOutputTerminal(activeFeeder, 'N');
     if (feederN) {
-      addWire(activeFeeder.id, feederN.id, nBus.id, nextPin(nBus), 'N', 6);
+      addWire(activeFeeder.id, feederN.id, nBus.id, 'pin-0', 'N', 6);
     }
 
     // Connect branch MCB / RCBO / AFDD / FUSE per rail, grouping contiguous 1P MCBs under 63A comb busbars
@@ -707,14 +725,14 @@ export function generateWizardWithReport(
       const peIn = terms.find((t) => t.role === 'PE');
       const supL1 = getPowerOutputTerminal(acBranchSupply, 'L1');
       if (supL1 && lIn) addWire(acBranchSupply.id, supL1.id, psu.id, lIn.id, 'L1', 2.5);
-      if (nIn) addWire(nBus.id, nextPin(nBus), psu.id, nIn.id, 'N', 2.5);
-      if (peIn) addWire(psu.id, peIn.id, peBus.id, nextPin(peBus), 'PE', 2.5);
+      if (nIn) addWire(nBus.id, 'pin-0', psu.id, nIn.id, 'N', 2.5);
+      if (peIn) addWire(psu.id, peIn.id, peBus.id, 'pin-0', 'PE', 2.5);
 
       if (dcPlusBus && dcMinusBus) {
         const dcP = terms.find((t) => t.role === 'DC_PLUS');
         const dcM = terms.find((t) => t.role === 'DC_MINUS');
-        if (dcP) addWire(psu.id, dcP.id, dcPlusBus.id, nextPin(dcPlusBus), 'DC24', 2.5);
-        if (dcM) addWire(psu.id, dcM.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 2.5);
+        if (dcP) addWire(psu.id, dcP.id, dcPlusBus.id, 'pin-0', 'DC24', 2.5);
+        if (dcM) addWire(psu.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 2.5);
       }
     }
 
@@ -724,8 +742,8 @@ export function generateWizardWithReport(
       for (const es of estops) {
         es.sourceId = psus[0]?.id || null;
         es.sourceRole = '24V_PSU';
-        addWire(dcPlusBus.id, nextPin(dcPlusBus), es.id, 'top-0', 'DC24', 1.5);
-        addWire(es.id, 'bot-0', dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 1.5);
+        addWire(dcPlusBus.id, 'pin-0', es.id, 'top-0', 'DC24', 1.5);
+        addWire(es.id, 'bot-0', dcMinusBus.id, 'pin-0', 'DC0', 1.5);
       }
     }
 
@@ -746,20 +764,20 @@ export function generateWizardWithReport(
         plc.sourceRole = 'Grid';
         const supL1 = getPowerOutputTerminal(secondaryAcSupply, 'L1');
         if (supL1) addWire(secondaryAcSupply.id, supL1.id, plc.id, lTerm.id, 'L1', 1.5);
-        addWire(nBus.id, nextPin(nBus), plc.id, nTerm.id, 'N', 1.5);
-        if (peTerm) addWire(plc.id, peTerm.id, peBus.id, nextPin(peBus), 'PE', 1.5);
+        addWire(nBus.id, 'pin-0', plc.id, nTerm.id, 'N', 1.5);
+        if (peTerm) addWire(plc.id, peTerm.id, peBus.id, 'pin-0', 'PE', 1.5);
       } else if (dcP && dcM && dcPlusBus && dcMinusBus) {
         plc.sourceId = psus[0]?.id || null;
         plc.sourceRole = '24V_PSU';
-        addWire(dcPlusBus.id, nextPin(dcPlusBus), plc.id, dcP.id, 'DC24', 1.5);
-        addWire(plc.id, dcM.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 1.5);
+        addWire(dcPlusBus.id, 'pin-0', plc.id, dcP.id, 'DC24', 1.5);
+        addWire(plc.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 1.5);
       }
 
       if (comTerm) {
         if (estops[0]) {
           addWire(estops[0].id, 'bot-1', plc.id, comTerm.id, 'DC24', 1.5);
         } else if (dcPlusBus) {
-          addWire(dcPlusBus.id, nextPin(dcPlusBus), plc.id, comTerm.id, 'DC24', 1.5);
+          addWire(dcPlusBus.id, 'pin-0', plc.id, comTerm.id, 'DC24', 1.5);
         } else {
           const supL1 = getPowerOutputTerminal(secondaryAcSupply, 'L1');
           if (supL1) addWire(secondaryAcSupply.id, supL1.id, plc.id, comTerm.id, 'L1', 1.5);
@@ -776,9 +794,9 @@ export function generateWizardWithReport(
       const vPlus = terms.find((t) => t.role === 'DC_PLUS');
       const vMinus = terms.find((t) => t.role === 'DC_MINUS');
       const fg = terms.find((t) => t.role === 'PE');
-      if (vPlus && dcPlusBus) addWire(dcPlusBus.id, nextPin(dcPlusBus), gw.id, vPlus.id, 'DC24', 0.75);
-      if (vMinus && dcMinusBus) addWire(gw.id, vMinus.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 0.75);
-      if (fg) addWire(gw.id, fg.id, peBus.id, nextPin(peBus), 'PE', 1.5);
+      if (vPlus && dcPlusBus) addWire(dcPlusBus.id, 'pin-0', gw.id, vPlus.id, 'DC24', 0.75);
+      if (vMinus && dcMinusBus) addWire(gw.id, vMinus.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
+      if (fg) addWire(gw.id, fg.id, peBus.id, 'pin-0', 'PE', 1.5);
 
       if (gw.type === 'MODBUS_GATEWAY' && mainMeter) {
         const meterRs485 = getTerminalsForComponent(mainMeter).find((t) => t.role === 'SIGNAL');
@@ -802,7 +820,7 @@ export function generateWizardWithReport(
     for (const sens of components.filter((c) => c.type === 'PROXIMITY_SENSOR')) {
       sens.sourceId = psus[0]?.id || null;
       sens.sourceRole = '24V_PSU';
-      if (dcPlusBus) addWire(dcPlusBus.id, nextPin(dcPlusBus), sens.id, 'top-0', 'DC24', 0.75);
+      if (dcPlusBus) addWire(dcPlusBus.id, 'pin-0', sens.id, 'top-0', 'DC24', 0.75);
       if (primaryPlc && plcDiTerms[diIdx]) {
         addWire(sens.id, 'bot-0', primaryPlc.id, plcDiTerms[diIdx].id, 'SIGNAL', 0.75);
         diIdx++;
@@ -827,20 +845,28 @@ export function generateWizardWithReport(
         const l1In = terms.find((t) => t.side === 'top' && t.role === 'L1');
         const supL1 = getPowerOutputTerminal(secondaryAcSupply, 'L1');
         if (supL1 && l1In) addWire(secondaryAcSupply.id, supL1.id, act.id, l1In.id, 'L1', 1.5);
-        if (a1 && primaryPlc && plcDoTerms[doIdx]) {
-          addWire(primaryPlc.id, plcDoTerms[doIdx].id, act.id, a1.id, 'SIGNAL', 0.75);
+        if (a1 && primaryPlc && plcDoTerms.length > 0) {
+          const doTerm =
+            plcDoTerms.find(
+              (t) => getTerminalWireCount(draftProject.wires, primaryPlc.id, t.id) < MAX_WIRES_PER_PORT
+            ) || plcDoTerms[doIdx % plcDoTerms.length];
+          addWire(primaryPlc.id, doTerm.id, act.id, a1.id, 'SIGNAL', 0.75);
           doIdx++;
         }
-        if (a2) addWire(act.id, a2.id, nBus.id, nextPin(nBus), 'N', 1.5);
+        if (a2) addWire(act.id, a2.id, nBus.id, 'pin-0', 'N', 1.5);
       } else {
         act.sourceId = primaryPlc?.id || psus[0]?.id || null;
         act.sourceRole = '24V_PSU';
-        if (a1 && primaryPlc && plcDoTerms[doIdx]) {
-          addWire(primaryPlc.id, plcDoTerms[doIdx].id, act.id, a1.id, 'SIGNAL', 0.75);
+        if (a1 && primaryPlc && plcDoTerms.length > 0) {
+          const doTerm =
+            plcDoTerms.find(
+              (t) => getTerminalWireCount(draftProject.wires, primaryPlc.id, t.id) < MAX_WIRES_PER_PORT
+            ) || plcDoTerms[doIdx % plcDoTerms.length];
+          addWire(primaryPlc.id, doTerm.id, act.id, a1.id, 'SIGNAL', 0.75);
           doIdx++;
         }
         if (a2 && dcMinusBus) {
-          addWire(act.id, a2.id, dcMinusBus.id, nextPin(dcMinusBus), 'DC0', 0.75);
+          addWire(act.id, a2.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
         }
       }
     }
@@ -854,44 +880,16 @@ export function generateWizardWithReport(
       const nIn = terms.find((t) => t.role === 'N');
       const supL1 = getPowerOutputTerminal(acBranchSupply, 'L1');
       if (supL1 && lIn) addWire(acBranchSupply.id, supL1.id, ind.id, lIn.id, 'L1', 1.5);
-      if (nIn) addWire(ind.id, nIn.id, nBus.id, nextPin(nBus), 'N', 1.5);
+      if (nIn) addWire(ind.id, nIn.id, nBus.id, 'pin-0', 'N', 1.5);
     }
   }
 
-  const project = resolveAllOverlaps({
-    id: `wiz-proj-${Date.now()}`,
-    name: config.projectName.trim() || 'Custom Control Panel',
-    description: `${widthMm}×${heightMm}mm · ${rails.length}-rail (${modulesPerRail} mod/rail) panel with ${components.length} components${config.autoDucting ? ' & 3.5cm ducting' : ''}.`,
-    settings: {
-      preset: `${config.phases}ph ${config.phases === 3 ? 400 : 230}V · ${config.grounding}`,
-      panelWidthMm: widthMm,
-      panelHeightMm: heightMm,
-      phases: config.phases,
-      voltageV: config.phases === 3 ? 400 : 230,
-      grounding: config.grounding,
-      penSection: 'Input',
-      frequencyHz: 50,
-      regime: 'IEC',
-      regimeConfirmed: true,
-      maxPowerKw: config.maxPowerKw,
-      ambientTempC: 30,
-      groupingFactor: 1.0,
-      faultMode: 'PSCC at origin',
-      ikOriginKa: 6,
-      zeOhm: 0.35,
-    },
-    rails,
-    ducts,
-    components,
-    busbars,
-    combBusbars,
-    wires,
-    plcProgram: [],
-  });
+  const project = resolveAllOverlaps(draftProject);
 
+  const rightExtraPx = Math.max(config.modulesPerRail, modulesPerRail) <= 8 ? 36 : 78;
   const requiredWidthMm = Math.max(
     widthMm,
-    Math.ceil((RAIL_LEFT_X + Math.max(config.modulesPerRail, modulesPerRail) * MOD_WIDTH + 96) / PANEL_PX_PER_MM)
+    Math.ceil((RAIL_LEFT_X + Math.max(config.modulesPerRail, modulesPerRail) * MOD_WIDTH + rightExtraPx) / PANEL_PX_PER_MM)
   );
   const totalReqMods = expanded.reduce((s, i) => s + i.defaultModules, 0);
   const neededRailsForItems = Math.max(
@@ -900,7 +898,7 @@ export function generateWizardWithReport(
   );
   const requiredHeightMm = Math.max(
     heightMm,
-    Math.ceil((RAIL_START_Y + (neededRailsForItems - 1) * RAIL_STEP_Y + 215 + ENCLOSURE_PAD_PX) / PANEL_PX_PER_MM)
+    Math.ceil((RAIL_START_Y + (neededRailsForItems - 1) * RAIL_STEP_Y + 94 + ENCLOSURE_PAD_PX) / PANEL_PX_PER_MM)
   );
 
   return {

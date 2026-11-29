@@ -21,6 +21,7 @@ import { LeftSidebar } from './components/LeftSidebar.tsx';
 import { PanelCanvas } from './components/PanelCanvas.tsx';
 import { ProjectWizardModal } from './components/ProjectWizardModal.tsx';
 import { RightInspector } from './components/RightInspector.tsx';
+import { connectWireRespectingBranchLimit } from './engine/smartWiring.ts';
 import { COMPONENT_CATALOG } from './data/catalog.ts';
 import {
   PRESET_APARTMENT_1PH,
@@ -30,31 +31,44 @@ import {
   PRESET_PLC_PICK_PLACE,
 } from './data/presets.ts';
 import {
+  applySelectionGroupMove,
   checkPanelBoundaryOverflows,
   clampDuctToBounds,
   computeMinRequiredPanelMm,
   findFreeSlotAcrossRails,
   findNearestFreeSlotOnRail,
+  findOptimalNewBusbarPlacement,
+  findOptimalNewDuctPlacement,
+  findOptimalNewRailPlacement,
   getActivePanelBounds,
   getPanelDimensionsMm,
+  getRailWidthLimits,
   isBusbarPositionValid,
   isDuctPositionValid,
+  isRailPositionValid,
   isRailWithinBounds,
   LAYOUT_DUCT_WIDTH_PX,
+  LAYOUT_RAIL_LEFT_X,
   MAX_PANEL_HEIGHT_MM,
   MAX_PANEL_WIDTH_MM,
   MIN_PANEL_HEIGHT_MM,
   MIN_PANEL_WIDTH_MM,
-  MIN_RAIL_STEP_Y,
   resolveAllOverlaps,
   resolveBusbarPosition,
   resolveDuctPosition,
+  resolveDuctResize,
+  resolveRailPosition,
+  snapDuctToPerpendicularJunctions,
+  type CanvasSelection,
+  type SelectionDragSnapshot,
 } from './engine/antiOverlap.ts';
+import { findOptimalPanelDimensions, tryRelayoutToTargetSize } from './engine/autoRelayout.ts';
 import { solvePanelSimulation } from './engine/electricalSolver.ts';
 import type {
   BusbarBlock,
   CableDuct,
   CatalogItem,
+  DinRail,
   PanelComponent,
   PanelProject,
   PanelSettings,
@@ -75,6 +89,13 @@ function normalizeProjectBounds(p: PanelProject): PanelProject {
   };
   return cloned;
 }
+
+const EMPTY_CANVAS_SELECTION: CanvasSelection = {
+  components: [],
+  rails: [],
+  ducts: [],
+  busbars: [],
+};
 
 export default function App() {
   // Default Light Theme (soft pastel) with Dark Theme toggle
@@ -98,12 +119,15 @@ export default function App() {
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [selectedBusbarId, setSelectedBusbarId] = useState<string | null>(null);
   const [selectedDuctId, setSelectedDuctId] = useState<string | null>(null);
+  const [selectedRailId, setSelectedRailId] = useState<string | null>(null);
+  const [multiSelection, setMultiSelection] = useState<CanvasSelection>(EMPTY_CANVAS_SELECTION);
   const [showIkOverlay, setShowIkOverlay] = useState(false);
   const [showCoOverlay, setShowCoOverlay] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [aiAgentOpen, setAiAgentOpen] = useState(false);
+  const [chatWorkspaceNonce, setChatWorkspaceNonce] = useState(0);
 
   // Responsive Sidebars
   const [libraryOpen, setLibraryOpen] = useState(() =>
@@ -172,6 +196,7 @@ export default function App() {
         .then((d) => {
           if (d?.project) {
             setProject(normalizeProjectBounds(d.project as PanelProject));
+            setChatWorkspaceNonce((n) => n + 1);
             setCloudSyncBanner('Viewing shared panel');
           }
         })
@@ -235,14 +260,71 @@ export default function App() {
       }
       if (isInput) return;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        if (wizardOpen || modalState.open) return;
+        e.preventDefault();
+        setSelectedComponentId(null);
+        setSelectedWireId(null);
+        setSelectedBusbarId(null);
+        setSelectedDuctId(null);
+        setSelectedRailId(null);
+        setPendingPlaceItem(null);
+        setActiveTool('select');
+        setMultiSelection({
+          components: project.components.map((c) => c.id),
+          rails: project.rails.map((r) => r.id),
+          ducts: (project.ducts || []).map((d) => d.id),
+          busbars: project.busbars.map((b) => b.id),
+        });
+        setInspectorOpen(true);
+        return;
+      }
+
       if (e.key === 'Escape') {
         setSelectedComponentId(null);
         setSelectedWireId(null);
         setSelectedBusbarId(null);
         setSelectedDuctId(null);
+        setSelectedRailId(null);
+        setMultiSelection(EMPTY_CANVAS_SELECTION);
         setPendingPlaceItem(null);
         setActiveTool('select');
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        const multiCount =
+          multiSelection.components.length +
+          multiSelection.rails.length +
+          multiSelection.ducts.length +
+          multiSelection.busbars.length;
+        if (multiCount > 1) {
+          const delCompSet = new Set(multiSelection.components);
+          const delDuctSet = new Set(multiSelection.ducts);
+          const delBusSet = new Set(multiSelection.busbars);
+          const delRailSet = new Set(multiSelection.rails);
+          commitProjectChange((prev) => {
+            const remainingComps = prev.components.filter((c) => !delCompSet.has(c.id));
+            const remainingRails = prev.rails.filter(
+              (r, idx) =>
+                !delRailSet.has(r.id) ||
+                remainingComps.some((c) => c.railId === r.id) ||
+                (idx === 0 && prev.rails.every((allR) => delRailSet.has(allR.id)))
+            );
+            const keptRailIds = new Set(remainingRails.map((r) => r.id));
+            const removedIds = new Set([...delCompSet, ...delBusSet]);
+            return {
+              ...prev,
+              rails: remainingRails,
+              components: remainingComps,
+              ducts: (prev.ducts || []).filter((d) => !delDuctSet.has(d.id)),
+              busbars: prev.busbars.filter((b) => !delBusSet.has(b.id)),
+              combBusbars: prev.combBusbars.filter((comb) => keptRailIds.has(comb.railId)),
+              wires: prev.wires.filter(
+                (w) => !removedIds.has(w.fromId) && !removedIds.has(w.toId)
+              ),
+            };
+          });
+          setMultiSelection(EMPTY_CANVAS_SELECTION);
+          return;
+        }
         if (selectedComponentId) {
           commitProjectChange((prev) => ({
             ...prev,
@@ -273,6 +355,19 @@ export default function App() {
             ducts: (prev.ducts || []).filter((d) => d.id !== selectedDuctId),
           }));
           setSelectedDuctId(null);
+        } else if (selectedRailId) {
+          if (project.rails.length <= 1) {
+            notifyBoundaryBlock('Blocked: Panel must keep at least one DIN rail.');
+          } else if (project.components.some((c) => c.railId === selectedRailId)) {
+            notifyBoundaryBlock('Blocked: Move or delete mounted components before deleting this DIN rail.');
+          } else {
+            commitProjectChange((prev) => ({
+              ...prev,
+              rails: prev.rails.filter((r) => r.id !== selectedRailId),
+              combBusbars: prev.combBusbars.filter((comb) => comb.railId !== selectedRailId),
+            }));
+            setSelectedRailId(null);
+          }
         }
       } else if (e.altKey && e.key.toLowerCase() === 'w') {
         e.preventDefault();
@@ -292,7 +387,16 @@ export default function App() {
     selectedWireId,
     selectedBusbarId,
     selectedDuctId,
+    selectedRailId,
+    multiSelection,
+    wizardOpen,
+    modalState.open,
+    project.rails,
+    project.components,
+    project.ducts,
+    project.busbars,
     commitProjectChange,
+    notifyBoundaryBlock,
   ]);
 
   // Cloud / PostgreSQL helpers
@@ -373,6 +477,7 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setProject(data.project);
+      setChatWorkspaceNonce((n) => n + 1);
       await fetchCloudProjects(authToken);
     }
   };
@@ -450,27 +555,27 @@ export default function App() {
     if (item.type === 'WIRING_DUCT') {
       const bounds = getActivePanelBounds(project);
       const isVertical = item.id.includes('-v') || item.name.toLowerCase().includes('vertical');
-      const rawDuct: CableDuct = clampDuctToBounds(
-        {
-          id: `duct-${Date.now()}`,
-          label: isVertical ? 'Vertical Riser' : 'Horizontal Trunking',
-          orientation: isVertical ? 'vertical' : 'horizontal',
-          x: pt ? Math.round(pt.x) : bounds.x + 4,
-          y: pt ? Math.round(pt.y) : bounds.y + 120,
-          lengthPx: isVertical ? Math.min(420, bounds.h - 8) : Math.min(720, bounds.w - 8),
-          widthMm: 35,
-        },
-        bounds
-      );
-      const resolved = resolveDuctPosition(project, rawDuct);
-      const finalDuct = { ...rawDuct, x: resolved.x, y: resolved.y };
-      if (!isDuctPositionValid(project, finalDuct)) {
+      const placement = findOptimalNewDuctPlacement(project, {
+        preferredOrientation: isVertical ? 'vertical' : 'horizontal',
+        preferredPt: pt,
+        allowOrientationFallback: false,
+      });
+      if (!placement) {
         notifyBoundaryBlock(
-          `Blocked: 3.5cm duct cannot fit without overlapping or overflowing active panel (${bounds.widthMm}×${bounds.heightMm}mm).`
+          `Blocked: No free non-overlapping room (≥ 42mm) for a ${isVertical ? 'vertical' : 'horizontal'} 3.5cm duct inside ${bounds.widthMm}×${bounds.heightMm}mm panel.`
         );
         setPendingPlaceItem(null);
         return;
       }
+      const finalDuct: CableDuct = {
+        id: `duct-${Date.now()}`,
+        label: placement.orientation === 'vertical' ? 'Vertical Riser' : 'Horizontal Trunking',
+        orientation: placement.orientation,
+        x: placement.x,
+        y: placement.y,
+        lengthPx: placement.lengthPx,
+        widthMm: 35,
+      };
       commitProjectChange((prev) => ({
         ...prev,
         ducts: [...(prev.ducts || []), finalDuct],
@@ -480,6 +585,7 @@ export default function App() {
       setSelectedComponentId(null);
       setSelectedWireId(null);
       setSelectedBusbarId(null);
+      setSelectedRailId(null);
       setInspectorOpen(true);
       return;
     }
@@ -582,6 +688,7 @@ export default function App() {
     setPendingPlaceItem(null);
     setSelectedComponentId(compId);
     setSelectedDuctId(null);
+    setSelectedRailId(null);
     setInspectorOpen(true);
   };
 
@@ -628,9 +735,15 @@ export default function App() {
     setProject((prev) => {
       const target = (prev.ducts || []).find((d) => d.id === id);
       if (!target) return prev;
-      const resolved = resolveDuctPosition(
+      const snapped = snapDuctToPerpendicularJunctions(
         prev,
         { ...target, x, y },
+        'move',
+        id
+      );
+      const resolved = resolveDuctPosition(
+        prev,
+        { ...target, x: snapped.x, y: snapped.y },
         id,
         { x: target.x, y: target.y }
       );
@@ -647,30 +760,227 @@ export default function App() {
     });
   };
 
-  const handleAddDuct = () => {
+  const handleResizeDuct = (
+    id: string,
+    x: number,
+    y: number,
+    lengthPx: number,
+    edge: 'start' | 'end'
+  ) => {
+    setProject((prev) => {
+      const target = (prev.ducts || []).find((d) => d.id === id);
+      if (!target) return prev;
+      const resolved = resolveDuctResize(
+        prev,
+        target,
+        { ...target, x, y, lengthPx },
+        edge,
+        id
+      );
+      if (
+        resolved.x === target.x &&
+        resolved.y === target.y &&
+        resolved.lengthPx === target.lengthPx
+      ) {
+        return prev;
+      }
+      if (
+        !isDuctPositionValid(
+          prev,
+          { ...target, x: resolved.x, y: resolved.y, lengthPx: resolved.lengthPx },
+          id
+        )
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        ducts: (prev.ducts || []).map((d) =>
+          d.id === id
+            ? { ...d, x: resolved.x, y: resolved.y, lengthPx: resolved.lengthPx }
+            : d
+        ),
+      };
+    });
+  };
+
+  const handleMoveRail = (id: string, x: number, y: number) => {
+    setProject((prev) => {
+      const target = prev.rails.find((r) => r.id === id);
+      if (!target) return prev;
+      const curX = target.x ?? LAYOUT_RAIL_LEFT_X;
+      const resolved = resolveRailPosition(
+        prev,
+        { ...target, x, y },
+        id,
+        { x: curX, y: target.y }
+      );
+      if (resolved.x === curX && resolved.y === target.y) return prev;
+      if (!isRailPositionValid(prev, { ...target, x: resolved.x, y: resolved.y }, id)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        rails: prev.rails.map((r) =>
+          r.id === id ? { ...r, x: resolved.x, y: resolved.y } : r
+        ),
+      };
+    });
+  };
+
+  const handleResizeRail = (id: string, modulesCapacity: number) => {
+    setProject((prev) => {
+      const target = prev.rails.find((r) => r.id === id);
+      if (!target) return prev;
+      const limits = getRailWidthLimits(prev, target);
+      const clamped = Math.max(
+        limits.minModules,
+        Math.min(limits.maxModules, Math.round(modulesCapacity))
+      );
+      if (clamped === target.modulesCapacity) return prev;
+      if (!isRailPositionValid(prev, { ...target, modulesCapacity: clamped }, id)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        rails: prev.rails.map((r) =>
+          r.id === id ? { ...r, modulesCapacity: clamped } : r
+        ),
+        combBusbars: prev.combBusbars.map((comb) =>
+          comb.railId === id && comb.endMod > clamped - 0.5
+            ? { ...comb, endMod: Math.max(comb.startMod + 0.5, clamped - 0.5) }
+            : comb
+        ),
+      };
+    });
+  };
+
+  const handleUpdateRail = (id: string, patch: Partial<DinRail>) => {
+    const target = project.rails.find((r) => r.id === id);
+    if (!target) return;
+
+    if (
+      patch.x === undefined &&
+      patch.y === undefined &&
+      patch.modulesCapacity === undefined
+    ) {
+      commitProjectChange((prev) => ({
+        ...prev,
+        rails: prev.rails.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+      }));
+      return;
+    }
+
     const bounds = getActivePanelBounds(project);
-    const newId = `duct-${Date.now()}`;
-    const lastRailY = project.rails[project.rails.length - 1]?.y ?? 456;
-    const rawDuct: CableDuct = clampDuctToBounds(
-      {
-        id: newId,
-        label: `Trunking ${(project.ducts?.length || 0) + 1}`,
-        orientation: 'horizontal',
-        x: bounds.x + 4,
-        y: Math.min(bounds.bottom - LAYOUT_DUCT_WIDTH_PX - 4, lastRailY + 100),
-        lengthPx: Math.min(864, Math.max(160, bounds.w - 8)),
-        widthMm: 35,
-      },
-      bounds
-    );
-    const resolved = resolveDuctPosition(project, rawDuct);
-    const finalDuct = { ...rawDuct, x: resolved.x, y: resolved.y };
-    if (!isDuctPositionValid(project, finalDuct)) {
+    let nextModules = target.modulesCapacity;
+    if (patch.modulesCapacity !== undefined) {
+      const limits = getRailWidthLimits(project, target);
+      const requested = Math.round(patch.modulesCapacity);
+      nextModules = Math.max(limits.minModules, Math.min(limits.maxModules, requested));
+      if (requested < limits.minModules) {
+        notifyBoundaryBlock(
+          `Blocked: DIN rail must stay at least ${limits.minModules} modules wide to fit mounted components.`
+        );
+      } else if (requested > limits.maxModules) {
+        notifyBoundaryBlock(
+          `Blocked: DIN rail width cannot exceed ${limits.maxModules} modules inside ${bounds.widthMm}×${bounds.heightMm}mm or without overlapping ducts/busbars.`
+        );
+      }
+    }
+
+    const curX = target.x ?? LAYOUT_RAIL_LEFT_X;
+    const nextCandidate: DinRail = {
+      ...target,
+      ...patch,
+      modulesCapacity: nextModules,
+      x: patch.x ?? curX,
+      y: patch.y ?? target.y,
+    };
+
+    let finalX = nextCandidate.x ?? curX;
+    let finalY = nextCandidate.y;
+
+    if (patch.x !== undefined || patch.y !== undefined) {
+      const resolved = resolveRailPosition(project, nextCandidate, id, {
+        x: curX,
+        y: target.y,
+      });
+      finalX = resolved.x;
+      finalY = resolved.y;
+    }
+
+    const finalRail: DinRail = {
+      ...nextCandidate,
+      x: finalX,
+      y: finalY,
+    };
+
+    if (!isRailPositionValid(project, finalRail, id)) {
       notifyBoundaryBlock(
-        `Blocked: No free non-overlapping room for another 3.5cm duct inside ${bounds.widthMm}×${bounds.heightMm}mm panel.`
+        `Blocked: DIN rail position/width conflicts with other rails, ducts, busbars, or active panel bounds (${bounds.widthMm}×${bounds.heightMm}mm).`
       );
       return;
     }
+
+    commitProjectChange((prev) => ({
+      ...prev,
+      rails: prev.rails.map((r) => (r.id === id ? finalRail : r)),
+      combBusbars: prev.combBusbars.map((comb) =>
+        comb.railId === id && comb.endMod > finalRail.modulesCapacity - 0.5
+          ? {
+              ...comb,
+              endMod: Math.max(comb.startMod + 0.5, finalRail.modulesCapacity - 0.5),
+            }
+          : comb
+      ),
+    }));
+  };
+
+  const handleDeleteRail = (id: string) => {
+    if (project.rails.length <= 1) {
+      notifyBoundaryBlock('Blocked: Panel must keep at least one DIN rail.');
+      return;
+    }
+    const mounted = project.components.filter((c) => c.railId === id);
+    if (mounted.length > 0) {
+      notifyBoundaryBlock(
+        `Blocked: Move or delete the ${mounted.length} mounted component(s) before deleting this DIN rail.`
+      );
+      return;
+    }
+    commitProjectChange((prev) => ({
+      ...prev,
+      rails: prev.rails.filter((r) => r.id !== id),
+      combBusbars: prev.combBusbars.filter((comb) => comb.railId !== id),
+    }));
+    setSelectedRailId(null);
+  };
+
+  const handleAddDuct = () => {
+    const bounds = getActivePanelBounds(project);
+    const newId = `duct-${Date.now()}`;
+    const placement = findOptimalNewDuctPlacement(project, {
+      preferredOrientation: 'horizontal',
+      allowOrientationFallback: true,
+    });
+    if (!placement) {
+      notifyBoundaryBlock(
+        `Blocked: No free non-overlapping room (≥ 42mm) for another 3.5cm duct inside ${bounds.widthMm}×${bounds.heightMm}mm panel.`
+      );
+      return;
+    }
+    const finalDuct: CableDuct = {
+      id: newId,
+      label:
+        placement.orientation === 'vertical'
+          ? `Vertical Riser ${(project.ducts?.length || 0) + 1}`
+          : `Trunking ${(project.ducts?.length || 0) + 1}`,
+      orientation: placement.orientation,
+      x: placement.x,
+      y: placement.y,
+      lengthPx: placement.lengthPx,
+      widthMm: 35,
+    };
     commitProjectChange((prev) => ({
       ...prev,
       ducts: [...(prev.ducts || []), finalDuct],
@@ -679,55 +989,49 @@ export default function App() {
     setSelectedComponentId(null);
     setSelectedWireId(null);
     setSelectedBusbarId(null);
+    setSelectedRailId(null);
     setInspectorOpen(true);
   };
 
   const handleAddRail = () => {
     const bounds = getActivePanelBounds(project);
-    const lastRail = project.rails[project.rails.length - 1];
-    const lastY = lastRail?.y ?? 186;
-    const newRailY = lastY + Math.max(270, MIN_RAIL_STEP_Y);
+    const placement = findOptimalNewRailPlacement(project);
     const idx = project.rails.length + 1;
-    const newRail = {
-      id: `rail-${Date.now()}`,
-      name: `Rail ${idx} — Expansion circuits`,
-      modulesCapacity: lastRail?.modulesCapacity ?? 16,
-      y: newRailY,
-      x: lastRail?.x,
-    };
 
-    if (!isRailWithinBounds(newRail, bounds)) {
+    if (!placement) {
       notifyBoundaryBlock(
-        `Blocked: Adding Rail ${idx} overflows active panel height (${bounds.widthMm}×${bounds.heightMm}mm). Increase Height (mm) in Panel settings first.`
+        `Blocked: No free non-overlapping space (≥ 2 modules) left for Rail ${idx} inside ${bounds.widthMm}×${bounds.heightMm}mm. Rearrange/shorten existing rails or increase panel dimensions.`
       );
       return;
     }
 
-    const nextBusbars = project.busbars.map((b) =>
-      b.y >= newRailY - 120 ? { ...b, y: b.y + 270 } : b
-    );
-    const nextDucts = (project.ducts || []).map((d) => {
-      if (d.orientation === 'horizontal' && d.y + LAYOUT_DUCT_WIDTH_PX > newRailY - 84 && d.y < newRailY + 84) {
-        return { ...d, y: newRailY + 100 };
-      }
-      return d;
-    });
+    const newRail: DinRail = {
+      id: `rail-${Date.now()}`,
+      name: `Rail ${idx} — Expansion circuits`,
+      modulesCapacity: placement.modulesCapacity,
+      x: placement.x,
+      y: placement.y,
+    };
 
     const candidate: PanelProject = {
       ...project,
-      ducts: nextDucts,
-      busbars: nextBusbars,
       rails: [...project.rails, newRail],
     };
 
     if (checkPanelBoundaryOverflows(candidate).length > 0) {
       notifyBoundaryBlock(
-        `Blocked: Adding Rail ${idx} pushes bottom ducts/busbars outside active panel (${bounds.widthMm}×${bounds.heightMm}mm). Increase Height (mm) first.`
+        `Blocked: Adding Rail ${idx} overflows active panel (${bounds.widthMm}×${bounds.heightMm}mm).`
       );
       return;
     }
 
-    commitProjectChange(() => resolveAllOverlaps(candidate));
+    commitProjectChange(() => candidate);
+    setSelectedRailId(newRail.id);
+    setSelectedComponentId(null);
+    setSelectedWireId(null);
+    setSelectedBusbarId(null);
+    setSelectedDuctId(null);
+    setInspectorOpen(true);
   };
 
   const handleAddCombBusbar = () => {
@@ -769,29 +1073,97 @@ export default function App() {
       DC24_PLUS: 'red',
       DC24_MINUS: 'slate',
     };
-    const lastRailY = project.rails[project.rails.length - 1]?.y ?? 456;
-    const draft: BusbarBlock = {
-      id: `bus-${Date.now()}`,
-      kind,
-      label: labelMap[kind],
-      x: Math.min(bounds.right - 160, kind === 'PE' ? 650 : 120),
-      y: Math.min(bounds.bottom - 52, lastRailY + 170),
-      terminalsCount: kind === 'PE' ? 8 : 6,
-      color: colorMap[kind],
-      orientation: 'horizontal',
-    };
-    const resolved = resolveBusbarPosition(project, draft);
-    const finalBus = { ...draft, x: resolved.x, y: resolved.y };
-    if (!isBusbarPositionValid(project, finalBus)) {
+    const placement = findOptimalNewBusbarPlacement(project, kind, kind === 'PE' ? 8 : 6);
+    if (!placement) {
       notifyBoundaryBlock(
         `Blocked: Busbar "${labelMap[kind]}" cannot fit inside ${bounds.widthMm}×${bounds.heightMm}mm enclosure without overlapping or overflowing.`
       );
       return;
     }
+    const finalBus: BusbarBlock = {
+      id: `bus-${Date.now()}`,
+      kind,
+      label: labelMap[kind],
+      x: placement.x,
+      y: placement.y,
+      terminalsCount: placement.terminalsCount,
+      color: colorMap[kind],
+      orientation: placement.orientation,
+    };
     commitProjectChange((prev) => ({
       ...prev,
       busbars: [...prev.busbars, finalBus],
     }));
+    setSelectedBusbarId(finalBus.id);
+    setSelectedComponentId(null);
+    setSelectedWireId(null);
+    setSelectedDuctId(null);
+    setSelectedRailId(null);
+    setMultiSelection(EMPTY_CANVAS_SELECTION);
+    setInspectorOpen(true);
+  };
+
+  const handleUpdateBusbar = (id: string, patch: Partial<BusbarBlock>) => {
+    const bounds = getActivePanelBounds(project);
+    const target = project.busbars.find((b) => b.id === id);
+    if (!target) return;
+
+    const nextCandidate: BusbarBlock = { ...target, ...patch };
+    if (isBusbarPositionValid(project, nextCandidate, id)) {
+      commitProjectChange((prev) => ({
+        ...prev,
+        busbars: prev.busbars.map((b) => (b.id === id ? nextCandidate : b)),
+      }));
+      return;
+    }
+
+    if (patch.orientation === 'vertical') {
+      const optimal = findOptimalNewBusbarPlacement(
+        project,
+        target.kind,
+        target.terminalsCount,
+        id
+      );
+      if (optimal && optimal.orientation === 'vertical') {
+        commitProjectChange((prev) => ({
+          ...prev,
+          busbars: prev.busbars.map((b) =>
+            b.id === id
+              ? {
+                  ...nextCandidate,
+                  orientation: 'vertical',
+                  x: optimal.x,
+                  y: optimal.y,
+                  terminalsCount: optimal.terminalsCount,
+                }
+              : b
+          ),
+        }));
+        return;
+      }
+    }
+
+    const resolved = resolveBusbarPosition(project, nextCandidate, id);
+    const resolvedBus = { ...nextCandidate, x: resolved.x, y: resolved.y };
+    if (!isBusbarPositionValid(project, resolvedBus, id)) {
+      notifyBoundaryBlock(
+        `Blocked: "${target.label}" busbar cannot switch orientation without overlapping or overflowing ${bounds.widthMm}×${bounds.heightMm}mm.`
+      );
+      return;
+    }
+    commitProjectChange((prev) => ({
+      ...prev,
+      busbars: prev.busbars.map((b) => (b.id === id ? resolvedBus : b)),
+    }));
+  };
+
+  const handleMoveSelectionGroup = (
+    selection: CanvasSelection,
+    snapshot: SelectionDragSnapshot,
+    dxPx: number,
+    dyPx: number
+  ) => {
+    setProject((prev) => applySelectionGroupMove(prev, selection, snapshot, dxPx, dyPx));
   };
 
   const selectedComponent = useMemo(
@@ -814,6 +1186,11 @@ export default function App() {
     [project.ducts, selectedDuctId]
   );
 
+  const selectedRail = useMemo(
+    () => project.rails.find((r) => r.id === selectedRailId) || null,
+    [project.rails, selectedRailId]
+  );
+
   const loadTemplate = (tpl: PanelProject) => {
     setProject(normalizeProjectBounds(tpl));
     setHistoryPast([]);
@@ -822,7 +1199,10 @@ export default function App() {
     setSelectedWireId(null);
     setSelectedBusbarId(null);
     setSelectedDuctId(null);
+    setSelectedRailId(null);
+    setMultiSelection(EMPTY_CANVAS_SELECTION);
     setProjectMenuOpen(false);
+    setChatWorkspaceNonce((n) => n + 1);
   };
 
   if (workspaceView === 'export') {
@@ -1182,6 +1562,8 @@ export default function App() {
           selectedWireId={selectedWireId}
           selectedBusbarId={selectedBusbarId}
           selectedDuctId={selectedDuctId}
+          selectedRailId={selectedRailId}
+          multiSelection={multiSelection}
           showIkOverlay={showIkOverlay}
           showCoOverlay={showCoOverlay}
           diagnosticsOpen={diagnosticsOpen}
@@ -1202,10 +1584,21 @@ export default function App() {
             setSelectedDuctId(id);
             if (id) setInspectorOpen(true);
           }}
+          onSelectRail={(id) => {
+            setSelectedRailId(id);
+            if (id) setInspectorOpen(true);
+          }}
+          onSetMultiSelection={(nextSel) => {
+            setMultiSelection(nextSel);
+          }}
+          onMoveSelectionGroup={handleMoveSelectionGroup}
           onPlaceCatalogItem={handlePlaceCatalogItem}
           onMoveComponent={handleMoveComponent}
           onMoveBusbar={handleMoveBusbar}
           onMoveDuct={handleMoveDuct}
+          onResizeDuct={handleResizeDuct}
+          onMoveRail={handleMoveRail}
+          onResizeRail={handleResizeRail}
           onToggleBreaker={(id) => {
             commitProjectChange((prev) => ({
               ...prev,
@@ -1237,10 +1630,21 @@ export default function App() {
             }));
           }}
           onCreateWire={(wireData: Omit<WireConnection, 'id'>) => {
-            commitProjectChange((prev) => ({
-              ...prev,
-              wires: [...prev.wires, { ...wireData, id: `w-${Date.now()}` }],
-            }));
+            let feedbackNote: string | null = null;
+            commitProjectChange((prev) => {
+              const draft: PanelProject = {
+                ...prev,
+                busbars: prev.busbars.map((b) => ({ ...b })),
+                wires: prev.wires.map((w) => ({ ...w })),
+              };
+              const outcome = connectWireRespectingBranchLimit(draft, wireData, { idPrefix: 'w' });
+              if (outcome.note) feedbackNote = outcome.note;
+              return draft;
+            });
+            if (feedbackNote) {
+              setCloudSyncBanner(feedbackNote);
+              setTimeout(() => setCloudSyncBanner(null), 4000);
+            }
           }}
           onDeleteWire={(id) => {
             commitProjectChange((prev) => ({
@@ -1260,6 +1664,8 @@ export default function App() {
           selectedWire={selectedWire}
           selectedBusbar={selectedBusbar}
           selectedDuct={selectedDuct}
+          selectedRail={selectedRail}
+          multiSelection={multiSelection}
           inspectorOpen={inspectorOpen}
           onCloseInspector={() => setInspectorOpen(false)}
           onDeselect={() => {
@@ -1267,6 +1673,8 @@ export default function App() {
             setSelectedWireId(null);
             setSelectedBusbarId(null);
             setSelectedDuctId(null);
+            setSelectedRailId(null);
+            setMultiSelection(EMPTY_CANVAS_SELECTION);
           }}
           onUpdateSettings={(patch: Partial<PanelSettings>) => {
             if (patch.panelWidthMm !== undefined || patch.panelHeightMm !== undefined) {
@@ -1290,8 +1698,33 @@ export default function App() {
               };
               const minReq = computeMinRequiredPanelMm(project);
               if (checkPanelBoundaryOverflows(candidate).length > 0) {
+                const relayout = tryRelayoutToTargetSize(project, nextWidthMm, nextHeightMm, {
+                  groupSimilar: true,
+                  adaptiveBusbarSize: true,
+                });
+                if (relayout.fits) {
+                  const merged: PanelProject = {
+                    ...relayout.project,
+                    settings: {
+                      ...relayout.project.settings,
+                      ...patch,
+                      panelWidthMm: relayout.metrics.widthMm,
+                      panelHeightMm: relayout.metrics.heightMm,
+                    },
+                  };
+                  commitProjectChange(() => merged);
+                  setCloudSyncBanner(
+                    `Resized to ${relayout.metrics.widthMm}×${relayout.metrics.heightMm}mm · auto-relayouted across ${relayout.metrics.railsCount} rail(s) × ${relayout.metrics.modulesPerRail}m (${relayout.metrics.railUtilizationPct}% fill)`
+                  );
+                  setTimeout(() => setCloudSyncBanner(null), 3500);
+                  return;
+                }
+                const opt = findOptimalPanelDimensions(project, { preferVertical: true });
+                const suggested = opt.best
+                  ? ` Smallest fitting size: ${opt.best.metrics.widthMm}×${opt.best.metrics.heightMm}mm.`
+                  : ` Min required without reflow: ${minReq.widthMm}×${minReq.heightMm}mm.`;
                 notifyBoundaryBlock(
-                  `Blocked: Cannot shrink enclosure below ${minReq.widthMm}×${minReq.heightMm}mm while rails, components, ducts, or busbars occupy that area.`
+                  `Blocked: Cannot fit components into ${nextWidthMm}×${nextHeightMm}mm (${relayout.reason || 'enclosure too small'}).${suggested}`
                 );
                 return;
               }
@@ -1302,6 +1735,18 @@ export default function App() {
               ...prev,
               settings: { ...prev.settings, ...patch },
             }));
+          }}
+          onOptimizePanelSize={() => {
+            const opt = findOptimalPanelDimensions(project, { preferVertical: true });
+            if (!opt.best || !opt.best.fits) {
+              notifyBoundaryBlock('Could not find a fitting standard enclosure size for current components.');
+              return;
+            }
+            commitProjectChange(() => opt.best!.project);
+            setCloudSyncBanner(
+              `Optimized enclosure to ${opt.best.metrics.widthMm}×${opt.best.metrics.heightMm}mm (${opt.best.metrics.railsCount}×${opt.best.metrics.modulesPerRail}m · ${opt.best.metrics.railUtilizationPct}% fill)`
+            );
+            setTimeout(() => setCloudSyncBanner(null), 3500);
           }}
           onUpdateComponent={(id, patch) => {
             if (
@@ -1353,6 +1798,7 @@ export default function App() {
             }));
             setSelectedWireId(null);
           }}
+          onUpdateBusbar={handleUpdateBusbar}
           onDeleteBusbar={(id) => {
             commitProjectChange((prev) => ({
               ...prev,
@@ -1371,6 +1817,36 @@ export default function App() {
               const bounds = getActivePanelBounds(project);
               const rawTarget = (project.ducts || []).find((d) => d.id === id);
               if (!rawTarget) return;
+              if (patch.orientation && patch.orientation !== rawTarget.orientation) {
+                const adaptive = findOptimalNewDuctPlacement(project, {
+                  preferredOrientation: patch.orientation,
+                  preferredPt: { x: rawTarget.x, y: rawTarget.y },
+                  excludeDuctId: id,
+                  allowOrientationFallback: false,
+                });
+                if (!adaptive) {
+                  notifyBoundaryBlock(
+                    `Blocked: No free non-overlapping room for a ${patch.orientation} 3.5cm duct inside ${bounds.widthMm}×${bounds.heightMm}mm.`
+                  );
+                  return;
+                }
+                commitProjectChange((prev) => ({
+                  ...prev,
+                  ducts: (prev.ducts || []).map((d) =>
+                    d.id === id
+                      ? {
+                          ...d,
+                          ...patch,
+                          orientation: adaptive.orientation,
+                          x: adaptive.x,
+                          y: adaptive.y,
+                          lengthPx: adaptive.lengthPx,
+                        }
+                      : d
+                  ),
+                }));
+                return;
+              }
               const updatedTarget = clampDuctToBounds({ ...rawTarget, ...patch }, bounds);
               const candidate: PanelProject = {
                 ...project,
@@ -1398,6 +1874,8 @@ export default function App() {
             }));
             setSelectedDuctId(null);
           }}
+          onUpdateRail={handleUpdateRail}
+          onDeleteRail={handleDeleteRail}
         />
       </div>
 
@@ -1416,7 +1894,7 @@ export default function App() {
           })}
         </div>
         <div className="hidden lg:block text-slate-400 dark:text-slate-500 whitespace-nowrap">
-          Ctrl+Z/Y — undo/redo · Del — delete · Esc — deselect · Alt+W — wiring mode · Panel Studio
+          Ctrl+A — select all · Ctrl+Z/Y — undo/redo · Space/Drag — pan · Wheel — zoom · Del — delete
         </div>
       </footer>
 
@@ -1456,8 +1934,11 @@ export default function App() {
           setSelectedWireId(null);
           setSelectedBusbarId(null);
           setSelectedDuctId(null);
+          setSelectedRailId(null);
+          setMultiSelection(EMPTY_CANVAS_SELECTION);
           setPendingPlaceItem(null);
           setWizardOpen(false);
+          setChatWorkspaceNonce((n) => n + 1);
           setCloudSyncBanner(
             `Panel "${newProj.name}" created · ${newProj.components.length} components · ${newProj.wires.length} auto-wires`
           );
@@ -1468,6 +1949,7 @@ export default function App() {
       {/* ================= AI PANEL AGENT DRAWER ================= */}
       <AiAgentDrawer
         open={aiAgentOpen}
+        projectSessionKey={`ws-${chatWorkspaceNonce}`}
         aiConfigured={aiConfigured}
         aiModel={aiModel}
         currentProject={project}
@@ -1480,6 +1962,8 @@ export default function App() {
           setSelectedWireId(null);
           setSelectedBusbarId(null);
           setSelectedDuctId(null);
+          setSelectedRailId(null);
+          setMultiSelection(EMPTY_CANVAS_SELECTION);
           setCloudSyncBanner(summaryBanner);
           setTimeout(() => setCloudSyncBanner(null), 4000);
         }}

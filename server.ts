@@ -16,6 +16,7 @@ import {
   getPanelDimensionsMm,
   maxFittingModulesOnRail,
 } from './src/engine/antiOverlap.ts';
+import { findOptimalPanelDimensions } from './src/engine/autoRelayout.ts';
 import { solvePanelSimulation } from './src/engine/electricalSolver.ts';
 import type { PanelProject } from './src/types/panel.ts';
 
@@ -680,9 +681,22 @@ async function startServer() {
       };
     });
 
+    const optimalPreview = findOptimalPanelDimensions(projectModel, { preferVertical: true });
+    const fittingStandardSizes = optimalPreview.testedCandidates
+      .filter((c) => c.fits)
+      .slice(0, 5)
+      .map(
+        (c) =>
+          `${c.widthMm}×${c.heightMm}mm (${c.railsCount}×${c.modulesPerRail}m, ${c.railUtilizationPct}% fill)`
+      );
+
     const panelSummary = {
       name: projectModel.name,
       panelDimensionsMm: { widthMm: bounds.widthMm, heightMm: bounds.heightMm },
+      recommendedOptimalSize: optimalPreview.best
+        ? `${optimalPreview.best.metrics.widthMm}×${optimalPreview.best.metrics.heightMm}mm (${optimalPreview.best.metrics.railsCount}×${optimalPreview.best.metrics.modulesPerRail}m, ${optimalPreview.best.metrics.railUtilizationPct}% rail fill, ${optimalPreview.best.metrics.emptyBottomMm}mm bottom margin)`
+        : null,
+      fittingStandardSizes,
       activeBoundsPx: {
         x: bounds.x,
         y: bounds.y,
@@ -721,12 +735,14 @@ async function startServer() {
 }
 
 Supported actions (each object in "actions" must match one of these exact schemas):
-1. { "type": "resize_panel", "panelWidthMm"?: number (360..1600), "panelHeightMm"?: number (280..1400), "modulesPerRail"?: number (4..36), "railCount"?: number (1..6), "phases"?: 1|3, "grounding"?: "TN-C-S"|"TN-S"|"TT", "maxPowerKw"?: number, "railNames"?: string[], "reflowComponents"?: boolean }
+1. { "type": "resize_panel", "panelWidthMm"?: number (260..1600), "panelHeightMm"?: number (280..1400), "modulesPerRail"?: number (4..36), "railCount"?: number (1..6), "phases"?: 1|3, "grounding"?: "TN-C-S"|"TN-S"|"TT", "maxPowerKw"?: number, "railNames"?: string[], "reflowComponents"?: boolean }
 2. { "type": "add_components", "items": [{ "catalogId": string, "qty": number (1..36), "railIndex"?: number (0-based), "positionMod"?: number, "name"?: string, "ratingA"?: number, "zone"?: string, "modules"?: number (1..12) }], "autoWire"?: boolean }
 3. { "type": "remove_components", "componentIds"?: string[], "matchNameOrType"?: string }
 4. { "type": "update_component", "componentId": string, "patch": { "name"?: string, "ratingA"?: number, "curve"?: "B"|"C"|"D", "zone"?: string, "railIndex"?: number, "positionMod"?: number, "loadKw"?: number, "cableCrossSectionMm2"?: number, "isOn"?: boolean } }
 5. { "type": "rebuild_ducting", "mode": "perimeter-and-interrail" | "horizontal-only" | "custom", "customDucts"?: [{ "label": string, "orientation": "horizontal"|"vertical", "x": number, "y": number, "lengthPx": number }] }
 6. { "type": "reroute_wires", "rebuildCombBusbars"?: boolean, "rebuildDuctingFirst"?: boolean }
+7. { "type": "relayout_panel", "resizeToFit"?: boolean, "optimizeSize"?: boolean, "targetWidthMm"?: number, "targetHeightMm"?: number, "groupSimilar"?: boolean, "rerouteWires"?: boolean }
+8. { "type": "optimize_panel_size", "preferVertical"?: boolean, "keepSpareCapacityPct"?: number (0..40), "groupSimilar"?: boolean, "rerouteWires"?: boolean }
 
 Available Catalog IDs:
 ${catalogSummary}
@@ -734,19 +750,33 @@ ${catalogSummary}
 Current Panel Spatial Snapshot (scale 2px = 1mm; active interior bounds x=${bounds.x}..${bounds.right}, y=${bounds.y}..${bounds.bottom}; 1 module = 52px width, component body height = 152px centered on rail.y [rail.y-76 .. rail.y+76]):
 ${JSON.stringify(panelSummary)}
 
+Panel Architecture & Layout Paradigm Rules:
+- STANDARD DEFAULT ENCLOSURE: Vertical 300×400mm (30×40cm, 8 modules per DIN rail, stacked downward top-to-bottom).
+- COLUMN HIERARCHY (LEFT TO RIGHT):
+  1. Leftmost vertical column (x ≈ 22px): Vertical Busbars (PE, N, +24V, 0V stacked cleanly vertically without overlapping; adaptively sized to used terminals).
+  2. Next vertical column (x ≈ 54px, width 42px): Vertical 3.5cm Left Riser wiring duct running vertically.
+  3. Main working bay (x ≥ 120px): Top-down DIN rails stacked downward cleanly, separated by horizontal Inter-Rail 3.5cm ducts centered between rails.
+- TOP-DOWN FLOW & SIMILAR COMPONENT CLUSTERING:
+  - Arrange circuits top-to-bottom: Incomers/RCD/SPD/Metering on Rail 1 -> Branch MCBs grouped side-by-side -> Contactors/Relays grouped together -> PSUs/PLC/Network modules below.
+  - Keep identical or similar components adjacent next to each other.
+- AUTO-RELAYOUT & ENCLOSURE SIZE OPTIMIZATION:
+  - Both "resize_panel" and "relayout_panel" automatically re-wrap components across rails, adjust rail counts/spacing, rebuild 3.5cm ducts, and size vertical busbars adaptively to fit target enclosure bounds without overflow.
+  - Whenever the user asks to optimize enclosure size, reduce wasted empty space, shrink/downsize to a smaller standard cabinet, or test which standard size fits best, emit "optimize_panel_size" (pre-evaluated candidates are listed in "fittingStandardSizes" and "recommendedOptimalSize").
+  - When the user specifies an exact enclosure size (e.g. "ubah ke 300x400mm"), emit "resize_panel" with "panelWidthMm", "panelHeightMm", and "reflowComponents": true.
+
 Strict Active Enclosure Boundary & Anti-Overlap Rules:
 - NO OVERFLOW ALLOWED: Every DIN rail, component, 3.5cm duct, busbar, and wire MUST stay strictly inside the active panel enclosure bounds [x=${bounds.x}..${bounds.right}, y=${bounds.y}..${bounds.bottom}] (${bounds.widthMm}×${bounds.heightMm}mm).
 - ALWAYS check "panelDimensionsMm", "activeBoundsPx", and each rail's "freeRanges" and "occupiedSlots" before choosing "railIndex" and "positionMod". NEVER place or move a component so [positionMod, positionMod + modules] overlaps any existing occupiedSlot or exceeds modulesCapacity or active bounds.
-- If existing rails inside the current "panelWidthMm × panelHeightMm" lack enough free modules or vertical room for a new rail, you MUST emit a "resize_panel" action FIRST with increased "panelWidthMm" and/or "panelHeightMm" (and "modulesPerRail" / "railCount") BEFORE "add_components".
-- DIN rails must remain >= 250px apart vertically (standard 270px step) and fit inside activeBoundsPx.
+- If existing rails inside the current "panelWidthMm × panelHeightMm" lack enough free modules or vertical room for a new rail, emit "resize_panel" (or "optimize_panel_size") BEFORE adding components.
 - Horizontal 3.5cm ducts (height 42px) and vertical 3.5cm ducts (width 42px) must fit strictly within activeBoundsPx and NEVER overlap DIN components or busbars.
-- Busbars (PE, N, +24V, 0V) must fit strictly within activeBoundsPx and NEVER cross between horizontal ducts or overlap rails/ducts/other busbars; place horizontal PE/N/+24V/0V busbars cleanly in the bottom busbar bay below Bottom Trunking.
+- Busbars (PE, N, +24V, 0V, and distribution L1/L2/L3) should default to vertical orientation along the far-left column (before the left vertical duct) and NEVER overlap ducts, rails, or other busbars.
+- MAX 2 WIRES PER PORT & BUSBAR BRANCHING: Never stack >2 wires on a single terminal port (e.g., an MCB/RCD phase output). When >2 branches share a signal (L1/L2/L3/N/PE/+24V/0V/COM), automatically reuse an existing matching signal busbar, create a new signal-matched busbar inside the left busbar zone, or tap a spare downstream pin that still has <2 wires.
 
 Output Rules:
 - ALWAYS respond with valid JSON only (no markdown outside JSON).
 - Use exact catalogId values from the catalog list above (e.g. "cat-mcb-schneider", "cat-meter-iem2050", "cat-meter-iem3255", "cat-contactor-chint-nch8", "cat-psu-meanwell-ndr240", "cat-plc-mitsubishi-fx5u-32mr", "cat-plc-mitsubishi-fx5u-64mr", "cat-moxa-mb3170", "cat-moxa-eds305").
 - For slim 1-module Meter 1P banks, set "modules": 1 on "cat-meter-iem2050".
-- When the user asks to reroute wires, rearrange ducting, or add components with routing, include "rebuild_ducting" and/or "reroute_wires" actions as needed.
+- When the user asks to reroute wires, rearrange ducting, regroup components, optimize/shrink/resize the enclosure, or add components with routing, include the appropriate actions ("optimize_panel_size", "relayout_panel", "resize_panel", "rebuild_ducting", "reroute_wires").
 - If the user only asks an engineering question without requesting changes, return "actions": [].`;
 
     try {

@@ -41,62 +41,115 @@ export function getCableMaxAmpacity(comp: PanelComponent, ambientTempC: number, 
   return Number((base * getTempFactor(ambientTempC) * Math.max(0.5, Math.min(1, groupingFactor))).toFixed(1));
 }
 
+export function getTerminalLocalCoords(
+  term: TerminalDef,
+  allTerminals: TerminalDef[],
+  deviceHeight = 152,
+  modWidth = 52
+): { cx: number; cy: number; hasTwoTier: boolean } {
+  const hasTwoTier = allTerminals.some((t) => t.side === term.side && t.tier === 1);
+  const cx = term.slotOffset * modWidth;
+  if (term.side === 'top') {
+    const cy = hasTwoTier ? (term.tier === 1 ? 23 : 9) : 10;
+    return { cx, cy, hasTwoTier };
+  }
+  const cy = hasTwoTier ? (term.tier === 1 ? deviceHeight - 23 : deviceHeight - 9) : deviceHeight - 10;
+  return { cx, cy, hasTwoTier };
+}
+
 export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
   const cat = COMPONENT_CATALOG.find((c) => c.id === comp.catalogId);
   if (cat && comp.modules === cat.defaultModules && comp.poles === cat.defaultPoles) {
     return cat.terminals;
   }
   // Dynamic terminal generation when poles/modules customized
-  if (comp.type === 'BLANKING_PLATE') return [];
+  if (comp.type === 'BLANKING_PLATE' || comp.type === 'WIRING_DUCT') return [];
   if (comp.type === 'SPD') {
+    const scale = comp.modules / 2;
     return [
-      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5, role: 'L1' },
-      { id: 'top-1', label: 'N', side: 'top', slotOffset: 1.5, role: 'N' },
-      { id: 'bot-0', label: 'PE', side: 'bottom', slotOffset: 1.0, role: 'PE' },
+      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5 * scale, role: 'L1' },
+      { id: 'top-1', label: 'N', side: 'top', slotOffset: 1.5 * scale, role: 'N' },
+      { id: 'bot-0', label: 'PE', side: 'bottom', slotOffset: 1.0 * scale, role: 'PE' },
     ];
   }
   if (comp.type === 'METER' && comp.modules <= 1.2) {
     return [
-      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.28, role: 'L1' },
-      { id: 'top-1', label: 'N', side: 'top', slotOffset: 0.72, role: 'N' },
-      { id: 'bot-0', label: "L1'", side: 'bottom', slotOffset: 0.28, role: 'L1' },
-      { id: 'bot-1', label: 'D+', side: 'bottom', slotOffset: 0.72, role: 'SIGNAL' },
+      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
+      { id: 'top-1', label: 'N', side: 'top', slotOffset: 0.7 * comp.modules, role: 'N', tier: 1 },
+      { id: 'bot-0', label: "L1'", side: 'bottom', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
+      { id: 'bot-1', label: 'D+', side: 'bottom', slotOffset: 0.7 * comp.modules, role: 'SIGNAL', tier: 1 },
     ];
   }
+  if (
+    cat &&
+    cat.terminals.length > 0 &&
+    comp.poles === cat.defaultPoles &&
+    (comp.type === 'PLC_CPU' ||
+      comp.type === 'PLC_IO' ||
+      comp.type === 'DC_PSU' ||
+      comp.type === 'LED_PSU' ||
+      comp.type === 'MODBUS_GATEWAY' ||
+      comp.type === 'ETH_SWITCH' ||
+      comp.type === 'METER' ||
+      comp.type === 'ESTOP_STATION')
+  ) {
+    const ratio = comp.modules / Math.max(0.5, cat.defaultModules);
+    return cat.terminals.map((t) => ({ ...t, slotOffset: Number((t.slotOffset * ratio).toFixed(2)) }));
+  }
   if (comp.poles === '1P') {
+    if (comp.type === 'CONTACTOR' && comp.modules <= 1.2) {
+      return [
+        { id: 'top-0', label: '1', side: 'top', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
+        { id: 'top-1', label: 'A1', side: 'top', slotOffset: 0.72 * comp.modules, role: 'COIL_A1', tier: 1 },
+        { id: 'bot-0', label: '2', side: 'bottom', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
+        { id: 'bot-1', label: 'A2', side: 'bottom', slotOffset: 0.72 * comp.modules, role: 'COIL_A2', tier: 1 },
+      ];
+    }
     return [
       { id: 'top-0', label: 'L1', side: 'top', slotOffset: comp.modules / 2, role: 'L1' },
       { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: comp.modules / 2, role: 'L1' },
     ];
   }
   if (comp.poles === '2P') {
+    if (comp.modules < 1.8) {
+      return [
+        { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
+        { id: 'top-1', label: 'N', side: 'top', slotOffset: 0.7 * comp.modules, role: 'N', tier: 1 },
+        { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
+        { id: 'bot-1', label: 'N', side: 'bottom', slotOffset: 0.7 * comp.modules, role: 'N', tier: 1 },
+      ];
+    }
+    const left = 0.5;
+    const right = comp.modules - 0.5;
     return [
-      { id: 'top-0', label: 'L1', side: 'top', slotOffset: comp.modules * 0.28, role: 'L1' },
-      { id: 'top-1', label: 'N', side: 'top', slotOffset: comp.modules * 0.72, role: 'N' },
-      { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: comp.modules * 0.28, role: 'L1' },
-      { id: 'bot-1', label: 'N', side: 'bottom', slotOffset: comp.modules * 0.72, role: 'N' },
+      { id: 'top-0', label: 'L1', side: 'top', slotOffset: left, role: 'L1' },
+      { id: 'top-1', label: 'N', side: 'top', slotOffset: right, role: 'N' },
+      { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: left, role: 'L1' },
+      { id: 'bot-1', label: 'N', side: 'bottom', slotOffset: right, role: 'N' },
     ];
   }
   if (comp.poles === '3P') {
+    const scale = comp.modules / 3;
     return [
-      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5, role: 'L1' },
-      { id: 'top-1', label: 'L2', side: 'top', slotOffset: 1.5, role: 'L2' },
-      { id: 'top-2', label: 'L3', side: 'top', slotOffset: 2.5, role: 'L3' },
-      { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: 0.5, role: 'L1' },
-      { id: 'bot-1', label: 'L2', side: 'bottom', slotOffset: 1.5, role: 'L2' },
-      { id: 'bot-2', label: 'L3', side: 'bottom', slotOffset: 2.5, role: 'L3' },
+      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5 * scale, role: 'L1' },
+      { id: 'top-1', label: 'L2', side: 'top', slotOffset: 1.5 * scale, role: 'L2' },
+      { id: 'top-2', label: 'L3', side: 'top', slotOffset: 2.5 * scale, role: 'L3' },
+      { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: 0.5 * scale, role: 'L1' },
+      { id: 'bot-1', label: 'L2', side: 'bottom', slotOffset: 1.5 * scale, role: 'L2' },
+      { id: 'bot-2', label: 'L3', side: 'bottom', slotOffset: 2.5 * scale, role: 'L3' },
     ];
   }
   if (comp.poles === '4P') {
+    const scale = comp.modules / 4;
     return [
-      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5, role: 'L1' },
-      { id: 'top-1', label: 'L2', side: 'top', slotOffset: 1.5, role: 'L2' },
-      { id: 'top-2', label: 'L3', side: 'top', slotOffset: 2.5, role: 'L3' },
-      { id: 'top-3', label: 'N', side: 'top', slotOffset: 3.5, role: 'N' },
-      { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: 0.5, role: 'L1' },
-      { id: 'bot-1', label: 'L2', side: 'bottom', slotOffset: 1.5, role: 'L2' },
-      { id: 'bot-2', label: 'L3', side: 'bottom', slotOffset: 2.5, role: 'L3' },
-      { id: 'bot-3', label: 'N', side: 'bottom', slotOffset: 3.5, role: 'N' },
+      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5 * scale, role: 'L1' },
+      { id: 'top-1', label: 'L2', side: 'top', slotOffset: 1.5 * scale, role: 'L2' },
+      { id: 'top-2', label: 'L3', side: 'top', slotOffset: 2.5 * scale, role: 'L3' },
+      { id: 'top-3', label: 'N', side: 'top', slotOffset: 3.5 * scale, role: 'N' },
+      { id: 'bot-0', label: 'L1', side: 'bottom', slotOffset: 0.5 * scale, role: 'L1' },
+      { id: 'bot-1', label: 'L2', side: 'bottom', slotOffset: 1.5 * scale, role: 'L2' },
+      { id: 'bot-2', label: 'L3', side: 'bottom', slotOffset: 2.5 * scale, role: 'L3' },
+      { id: 'bot-3', label: 'N', side: 'bottom', slotOffset: 3.5 * scale, role: 'N' },
     ];
   }
   return cat?.terminals ?? [];
@@ -242,15 +295,34 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     }
   }
 
-  // Seed PE Busbars as Earth Grounded & Main incoming L1/L2/L3 distribution busbars
+  // Seed PE Busbars as Earth Grounded & upstream Grid Origin L1/L2/L3 busbars (never seed downstream distribution L busbars fed by breakers/RCDs)
   for (const bus of busbars) {
     if (bus.kind === 'PE' && bus.terminalsCount > 0) {
       addPotential(nodeKey(bus.id, 'pin-0'), 'PE');
     }
     if (bus.kind === 'L' && bus.terminalsCount > 0) {
-      if (bus.label === 'L1') addPotential(nodeKey(bus.id, 'pin-0'), 'L1');
-      if (bus.label === 'L2') addPotential(nodeKey(bus.id, 'pin-0'), 'L2');
-      if (bus.label === 'L3') addPotential(nodeKey(bus.id, 'pin-0'), 'L3');
+      const isDownstreamDistributionBus =
+        bus.id.startsWith('bus-dist-') ||
+        wires.some((w) => {
+          if (w.toId === bus.id) {
+            return components.some((c) => c.id === w.fromId);
+          }
+          if (w.fromId === bus.id) {
+            const comp = components.find((c) => c.id === w.toId);
+            if (!comp) return false;
+            const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
+            return getTerminalsForComponent(comp).some(
+              (t) => t.id === w.toTerminal && t.side === outSide
+            );
+          }
+          return false;
+        });
+
+      if (!isDownstreamDistributionBus) {
+        if (bus.label === 'L1') addPotential(nodeKey(bus.id, 'pin-0'), 'L1');
+        if (bus.label === 'L2') addPotential(nodeKey(bus.id, 'pin-0'), 'L2');
+        if (bus.label === 'L3') addPotential(nodeKey(bus.id, 'pin-0'), 'L3');
+      }
     }
   }
 
@@ -715,6 +787,36 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
       description: `Active demand (${totalLoadRounded} kW) exceeds configured panel supply capacity (${settings.maxPowerKw} kW).`,
       clause: 'IEC 60364-3',
     });
+  }
+
+  // Terminal crowding check: max 2 conductors per terminal port (IEC 61439-1)
+  const portWireCounts = new Map<string, { entityId: string; terminalId: string; count: number }>();
+  for (const w of wires) {
+    const k1 = nodeKey(w.fromId, w.fromTerminal);
+    const e1 = portWireCounts.get(k1);
+    if (e1) e1.count += 1;
+    else portWireCounts.set(k1, { entityId: w.fromId, terminalId: w.fromTerminal, count: 1 });
+
+    const k2 = nodeKey(w.toId, w.toTerminal);
+    const e2 = portWireCounts.get(k2);
+    if (e2) e2.count += 1;
+    else portWireCounts.set(k2, { entityId: w.toId, terminalId: w.toTerminal, count: 1 });
+  }
+  for (const entry of portWireCounts.values()) {
+    if (entry.count > 2) {
+      const comp = components.find((c) => c.id === entry.entityId);
+      const bus = busbars.find((b) => b.id === entry.entityId);
+      const entityLabel = comp ? comp.name : bus ? `Busbar ${bus.label}` : entry.entityId;
+      issues.push({
+        id: `terminal-crowding-${entry.entityId}-${entry.terminalId}`,
+        severity: 'warning',
+        category: 'COMPLIANCE',
+        title: `Crowded terminal on «${entityLabel}» (${entry.count} wires on ${entry.terminalId})`,
+        description: `More than 2 conductors are stacked on a single port. Branch circuits using a dedicated signal busbar or tap a spare terminal with fewer than 2 wires.`,
+        clause: 'IEC 61439-1',
+        componentId: comp?.id,
+      });
+    }
   }
 
   // Enclosure active panel area boundary enforcement audit

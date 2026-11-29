@@ -48,11 +48,11 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   onCreateProject,
 }) => {
   const [step, setStep] = useState<1 | 2>(1);
-  const [projectName, setProjectName] = useState('Panel Distribusi & PLC Baru');
-  const [enclosureId, setEnclosureId] = useState<EnclosureSizeOption['id']>('standard-16');
-  const [panelWidthMm, setPanelWidthMm] = useState(560);
+  const [projectName, setProjectName] = useState('Panel Vertikal 30×40cm Baru');
+  const [enclosureId, setEnclosureId] = useState<EnclosureSizeOption['id']>('vertical-std');
+  const [panelWidthMm, setPanelWidthMm] = useState(300);
   const [panelHeightMm, setPanelHeightMm] = useState(400);
-  const [modulesPerRail, setModulesPerRail] = useState(16);
+  const [modulesPerRail, setModulesPerRail] = useState(8);
   const [railCount, setRailCount] = useState(2);
   const [phases, setPhases] = useState<1 | 3>(1);
   const [grounding, setGrounding] = useState<'TN-C-S' | 'TN-S' | 'TT'>('TN-C-S');
@@ -62,7 +62,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
 
   const [qtyMap, setQtyMap] = useState<Record<string, number>>({
     'cat-rcd-schneider': 1,
-    'cat-mcb-schneider': 12,
+    'cat-mcb-schneider': 6,
   });
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<ComponentCategory | 'ALL'>('ALL');

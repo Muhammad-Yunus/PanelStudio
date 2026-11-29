@@ -1,5 +1,6 @@
 import React from 'react';
 import { BRAND_META } from '../data/catalog.ts';
+import { getTerminalLocalCoords } from '../engine/electricalSolver.ts';
 import type {
   CatalogItem,
   ComponentElectricalState,
@@ -31,8 +32,10 @@ function ScrewTerminal({
   cx,
   cy,
   label,
+  role,
   side,
-  compact,
+  hasTwoTier,
+  density,
   energized,
   faulted,
   isHovered,
@@ -45,8 +48,10 @@ function ScrewTerminal({
   cx: number;
   cy: number;
   label: string;
+  role: string;
   side: 'top' | 'bottom';
-  compact?: boolean;
+  hasTwoTier: boolean;
+  density: 'standard' | 'compact' | 'dense';
   energized: boolean;
   faulted: boolean;
   isHovered: boolean;
@@ -56,9 +61,40 @@ function ScrewTerminal({
   onEnter: () => void;
   onLeave: () => void;
 }) {
-  const outerR = compact ? 6.2 : 8.5;
-  const innerR = compact ? 4.4 : 6;
-  const cross = compact ? 2.3 : 3.2;
+  const outerR =
+    density === 'dense'
+      ? 3.7
+      : hasTwoTier
+      ? 4.4
+      : density === 'compact'
+      ? 5.6
+      : 7.0;
+  const innerR = outerR * 0.69;
+  const cross = outerR * 0.37;
+
+  // Keep labels inside the recessed terminal hood, clear of wire exits and shoulder lines
+  const labelY =
+    side === 'top'
+      ? hasTwoTier
+        ? cy + outerR + 5.6
+        : cy + outerR + 6.4
+      : hasTwoTier
+      ? cy - outerR - 2.2
+      : cy - outerR - 2.6;
+
+  const fontSize =
+    density === 'dense'
+      ? label.length >= 4
+        ? '3.9'
+        : '4.4'
+      : hasTwoTier
+      ? label.length >= 4
+        ? '4.6'
+        : '5.3'
+      : density === 'compact'
+      ? '6.2'
+      : '7.0';
+
   return (
     <g
       className="cursor-crosshair"
@@ -66,18 +102,7 @@ function ScrewTerminal({
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
     >
-      {/* Terminal label */}
-      <text
-        x={cx}
-        y={side === 'top' ? cy - (compact ? 9.5 : 12) : cy + (compact ? 13.5 : 16)}
-        textAnchor="middle"
-        fontSize={compact ? '7' : '8.5'}
-        fontWeight="600"
-        fill="#64748B"
-        className="select-none font-mono-tabular"
-      >
-        {label}
-      </text>
+      <title>{`${label} (${role})`}</title>
 
       {/* Outer recessed plastic well */}
       <circle
@@ -86,17 +111,17 @@ function ScrewTerminal({
         r={outerR}
         fill="#CBD5E1"
         stroke={isWireStart ? '#2563EB' : isHovered ? '#3B82F6' : faulted ? '#EF4444' : '#94A3B8'}
-        strokeWidth={isWireStart || isHovered ? 2 : 1}
+        strokeWidth={isWireStart || isHovered ? 1.8 : 0.9}
       />
 
       {/* Metallic screw head */}
-      <circle cx={cx} cy={cy} r={innerR} fill="url(#screwGrad)" stroke="#64748B" strokeWidth={0.7} />
+      <circle cx={cx} cy={cy} r={innerR} fill="url(#screwGrad)" stroke="#64748B" strokeWidth={0.6} />
 
       {/* Pozidriv cross slot */}
       <path
         d={`M${cx - cross} ${cy} H${cx + cross} M${cx} ${cy - cross} V${cy + cross}`}
         stroke="#475569"
-        strokeWidth={compact ? 1.1 : 1.3}
+        strokeWidth={density === 'dense' ? 0.85 : hasTwoTier ? 0.95 : 1.15}
         strokeLinecap="round"
       />
 
@@ -105,7 +130,7 @@ function ScrewTerminal({
         <circle
           cx={cx}
           cy={cy}
-          r={outerR + 2}
+          r={outerR + 1.5}
           fill="none"
           stroke={
             isWireStart
@@ -118,10 +143,23 @@ function ScrewTerminal({
               ? 'rgba(34,197,94,0.45)'
               : 'rgba(59,130,246,0.28)'
           }
-          strokeWidth={isWireStart || isHovered ? 1.8 : 1}
+          strokeWidth={isWireStart || isHovered ? 1.6 : 0.9}
           strokeDasharray={wiringActive && !isHovered && !isWireStart ? '2 2' : undefined}
         />
       )}
+
+      {/* Terminal label inside hood */}
+      <text
+        x={cx}
+        y={labelY}
+        textAnchor="middle"
+        fontSize={fontSize}
+        fontWeight="700"
+        fill="#475569"
+        className="select-none font-mono-tabular pointer-events-none"
+      >
+        {label}
+      </text>
     </g>
   );
 }
@@ -211,6 +249,10 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
   const brandMeta = BRAND_META[component.brand];
   const isClosed = component.isOn && !component.tripped;
   const isEnergized = elecState?.energized ?? false;
+  const hasTwoTierTop = terminals.some((t) => t.side === 'top' && t.tier === 1);
+  const hasTwoTierBot = terminals.some((t) => t.side === 'bottom' && t.tier === 1);
+  const topShoulderY = hasTwoTierTop ? 36 : 25.5;
+  const botShoulderY = h - (hasTwoTierBot ? 36 : 25.5);
 
   // Blanking plate special render
   if (component.type === 'BLANKING_PLATE') {
@@ -267,22 +309,31 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
       />
 
       {/* Top and Bottom stepped DIN shoulder */}
-      <rect x={2} y={24} width={w - 4} height={h - 48} fill="#F8FAFC" opacity={0.55} />
-      <line x1={2} y1={24} x2={w - 2} y2={24} stroke="#CBD5E1" strokeWidth={1} />
-      <line x1={2} y1={h - 24} x2={w - 2} y2={h - 24} stroke="#CBD5E1" strokeWidth={1} />
+      <rect
+        x={2}
+        y={topShoulderY}
+        width={w - 4}
+        height={botShoulderY - topShoulderY}
+        fill="#F8FAFC"
+        opacity={0.55}
+      />
+      <line x1={2} y1={topShoulderY} x2={w - 2} y2={topShoulderY} stroke="#CBD5E1" strokeWidth={1} />
+      <line x1={2} y1={botShoulderY} x2={w - 2} y2={botShoulderY} stroke="#CBD5E1" strokeWidth={1} />
 
       {/* Brand stripe at top shoulder */}
-      <rect x={4} y={26} width={w - 8} height={3} rx={1} fill={brandMeta.accentColor} />
-      <text
-        x={6}
-        y={36}
-        fontSize="6.5"
-        fontWeight="700"
-        fill="#475569"
-        className="select-none"
-      >
-        {brandMeta.short}
-      </text>
+      <rect x={4} y={topShoulderY + 1.5} width={w - 8} height={2.5} rx={1} fill={brandMeta.accentColor} />
+      {!hasTwoTierTop && (
+        <text
+          x={6}
+          y={topShoulderY + 11}
+          fontSize="6.5"
+          fontWeight="700"
+          fill="#475569"
+          className="select-none"
+        >
+          {brandMeta.short}
+        </text>
+      )}
 
       {/* Multi-pole vertical divider hairlines */}
       {Array.from({ length: Math.max(0, Math.floor(component.modules) - 1) }).map((_, idx) => {
@@ -301,9 +352,9 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
           <line
             key={idx}
             x1={(idx + 1) * MOD_WIDTH}
-            y1={28}
+            y1={topShoulderY + 3}
             x2={(idx + 1) * MOD_WIDTH}
-            y2={h - 26}
+            y2={botShoulderY - 2}
             stroke="#E2E8F0"
             strokeWidth={1}
           />
@@ -546,51 +597,51 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
           {component.brand === 'meanwell' ? (
             <g>
               {/* Metallic brushed aluminum body for MEAN WELL NDR-240-24 */}
-              <rect x={4} y={28} width={w - 8} height={h - 56} rx={2.5} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.9} />
+              <rect x={4} y={39} width={w - 8} height={h - 67} rx={2.5} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.9} />
               {/* Cooling louver slots */}
-              {[0, 1, 2].map((i) => (
-                <rect key={i} x={10} y={33 + i * 4.5} width={w - 20} height={2} rx={0.8} fill="#64748B" opacity={0.65} />
+              {[0, 1].map((i) => (
+                <rect key={i} x={10} y={42.5 + i * 4} width={w - 20} height={1.8} rx={0.8} fill="#64748B" opacity={0.65} />
               ))}
               {/* Blue MEAN WELL specification panel */}
-              <rect x={8} y={49} width={w - 16} height={54} rx={2} fill="#0F4C81" stroke="#0C3B66" strokeWidth={0.8} />
-              <text x={14} y={61} fontSize="8.5" fontWeight="800" fill="#FFFFFF">
+              <rect x={8} y={52} width={w - 16} height={54} rx={2} fill="#0F4C81" stroke="#0C3B66" strokeWidth={0.8} />
+              <text x={14} y={64} fontSize="8.5" fontWeight="800" fill="#FFFFFF">
                 MEAN WELL
               </text>
-              <text x={14} y={71} fontSize="7.5" fontWeight="700" fill="#BAE6FD" className="font-mono-tabular">
+              <text x={14} y={74} fontSize="7.5" fontWeight="700" fill="#BAE6FD" className="font-mono-tabular">
                 {component.series}
               </text>
-              <text x={14} y={81} fontSize="6.5" fill="#E0F2FE" className="font-mono-tabular">
+              <text x={14} y={84} fontSize="6.5" fill="#E0F2FE" className="font-mono-tabular">
                 OUT: 24VDC {component.ratingA}A
               </text>
-              <text x={14} y={90} fontSize="6.5" fill="#93C5FD" className="font-mono-tabular">
+              <text x={14} y={93} fontSize="6.5" fill="#93C5FD" className="font-mono-tabular">
                 {Math.round(component.ratingA * 24)}W · PFC
               </text>
               {/* Orange +V ADJ trimpot & DC OK LED */}
-              <circle cx={w - 24} cy={63} r={5} fill="#F97316" stroke="#C2410C" strokeWidth={0.8} />
-              <line x1={w - 26.5} y1={63} x2={w - 21.5} y2={63} stroke="#FFFFFF" strokeWidth={1.1} />
-              <text x={w - 24} y={74} textAnchor="middle" fontSize="5" fill="#E0F2FE">
+              <circle cx={w - 24} cy={66} r={5} fill="#F97316" stroke="#C2410C" strokeWidth={0.8} />
+              <line x1={w - 26.5} y1={66} x2={w - 21.5} y2={66} stroke="#FFFFFF" strokeWidth={1.1} />
+              <text x={w - 24} y={77} textAnchor="middle" fontSize="5" fill="#E0F2FE">
                 +V ADJ
               </text>
               <circle
                 cx={w - 24}
-                cy={88}
+                cy={91}
                 r={4}
                 fill={isEnergized ? '#22C55E' : '#475569'}
                 stroke="#0F172A"
                 strokeWidth={0.6}
               />
-              <text x={w - 24} y={98} textAnchor="middle" fontSize="5.2" fontWeight="700" fill="#FFFFFF">
+              <text x={w - 24} y={101} textAnchor="middle" fontSize="5.2" fontWeight="700" fill="#FFFFFF">
                 DC OK
               </text>
               {/* Bottom louver slots */}
               {[0, 1].map((i) => (
-                <rect key={i} x={10} y={108 + i * 4.5} width={w - 20} height={2} rx={0.8} fill="#64748B" opacity={0.65} />
+                <rect key={i} x={10} y={110 + i * 4.5} width={w - 20} height={2} rx={0.8} fill="#64748B" opacity={0.65} />
               ))}
             </g>
           ) : (
             <g>
               {[0, 1, 2, 3].map((i) => (
-                <rect key={i} x={10} y={42 + i * 6} width={w - 20} height={2.5} rx={1} fill="#94A3B8" opacity={0.6} />
+                <rect key={i} x={10} y={43 + i * 5.5} width={w - 20} height={2.2} rx={1} fill="#94A3B8" opacity={0.6} />
               ))}
               <circle
                 cx={16}
@@ -622,114 +673,116 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
         </g>
       )}
 
-      {component.type === 'PLC_CPU' && (
-        <g onClick={onToggleBreaker} className="cursor-pointer">
-          {/* Dark anthracite PLC front bezel */}
-          <rect
-            x={6}
-            y={40}
-            width={w - 12}
-            height={78}
-            rx={3}
-            fill={component.brand === 'mitsubishi' ? '#27272A' : '#1E293B'}
-            stroke="#0F172A"
-            strokeWidth={1}
-          />
-          {component.brand === 'mitsubishi' && (
-            <g transform="translate(11, 45)">
-              <polygon points="4,0 6,3.5 2,3.5" fill="#E60012" />
-              <polygon points="2,3.5 4,7 0,7" fill="#E60012" />
-              <polygon points="6,3.5 8,7 4,7" fill="#E60012" />
-            </g>
-          )}
-          <text x={component.brand === 'mitsubishi' ? 23 : 12} y={52} fontSize="8" fontWeight="700" fill="#F1F5F9">
-            {component.series}
-          </text>
-          {/* Status LEDs: PWR / RUN / ERR */}
-          <g>
-            <circle cx={16} cy={64} r={3} fill={elecState?.supplyOk ? '#22C55E' : '#475569'} />
-            <text x={22} y={66.5} fontSize="6.5" fill="#CBD5E1">
-              PWR
-            </text>
-            <circle
-              cx={50}
-              cy={64}
-              r={3}
-              fill={isClosed && elecState?.supplyOk ? '#22C55E' : elecState?.supplyOk ? '#FACC15' : '#475569'}
-            />
-            <text x={56} y={66.5} fontSize="6.5" fill="#CBD5E1">
-              RUN
-            </text>
-            <circle cx={84} cy={64} r={3} fill={component.tripped ? '#EF4444' : '#475569'} />
-            <text x={90} y={66.5} fontSize="6.5" fill="#CBD5E1">
-              ERR
-            </text>
-          </g>
+      {component.type === 'PLC_CPU' && (() => {
+        const diTerminals = terminals.filter((t) => t.role === 'DI');
+        const doTerminals = terminals.filter((t) => t.role === 'DO');
+        const ledAvailW = Math.max(40, w - 76);
+        const maxLeds = Math.max(2, Math.min(8, Math.floor(ledAvailW / 17)));
+        const ledStep = Math.min(18, Math.floor(ledAvailW / Math.max(1, maxLeds)));
 
-          {/* Live DI LED Row */}
-          <text x={12} y={80} fontSize="6.5" fontWeight="600" fill="#94A3B8">
-            {component.brand === 'mitsubishi' ? 'IN' : 'DI'}
-          </text>
-          {terminals
-            .filter((t) => t.role === 'DI')
-            .slice(0, 7)
-            .map((t, idx) => {
+        return (
+          <g onClick={onToggleBreaker} className="cursor-pointer">
+            {/* Dark anthracite PLC front bezel */}
+            <rect
+              x={6}
+              y={40}
+              width={w - 12}
+              height={73}
+              rx={3}
+              fill={component.brand === 'mitsubishi' ? '#27272A' : '#1E293B'}
+              stroke="#0F172A"
+              strokeWidth={1}
+            />
+            {component.brand === 'mitsubishi' && (
+              <g transform="translate(11, 44)">
+                <polygon points="4,0 6,3.5 2,3.5" fill="#E60012" />
+                <polygon points="2,3.5 4,7 0,7" fill="#E60012" />
+                <polygon points="6,3.5 8,7 4,7" fill="#E60012" />
+              </g>
+            )}
+            <text x={component.brand === 'mitsubishi' ? 23 : 12} y={50.5} fontSize="8" fontWeight="700" fill="#F1F5F9">
+              {component.series}
+            </text>
+            {/* Status LEDs: PWR / RUN / ERR */}
+            <g>
+              <circle cx={16} cy={61} r={2.8} fill={elecState?.supplyOk ? '#22C55E' : '#475569'} />
+              <text x={22} y={63.2} fontSize="6" fill="#CBD5E1">
+                PWR
+              </text>
+              <circle
+                cx={48}
+                cy={61}
+                r={2.8}
+                fill={isClosed && elecState?.supplyOk ? '#22C55E' : elecState?.supplyOk ? '#FACC15' : '#475569'}
+              />
+              <text x={54} y={63.2} fontSize="6" fill="#CBD5E1">
+                RUN
+              </text>
+              <circle cx={80} cy={61} r={2.8} fill={component.tripped ? '#EF4444' : '#475569'} />
+              <text x={86} y={63.2} fontSize="6" fill="#CBD5E1">
+                ERR
+              </text>
+            </g>
+
+            {/* Live DI LED Row */}
+            <text x={11} y={76} fontSize="6" fontWeight="600" fill="#94A3B8">
+              {component.brand === 'mitsubishi' ? 'IN' : 'DI'}
+            </text>
+            {diTerminals.slice(0, maxLeds).map((t, idx) => {
               const active = isClosed && (elecState?.terminals[t.id]?.energized || elecState?.supplyOk);
               return (
                 <g key={t.id}>
                   <rect
-                    x={26 + idx * 17}
-                    y={73}
-                    width={9.5}
-                    height={6.5}
+                    x={28 + idx * ledStep}
+                    y={70}
+                    width={Math.min(10, ledStep - 4)}
+                    height={5.5}
                     rx={1}
                     fill={active ? '#22C55E' : '#334155'}
                   />
-                  <text x={30.5 + idx * 17} y={87} textAnchor="middle" fontSize="5.2" fill="#94A3B8">
+                  <text x={28 + idx * ledStep + Math.min(5, (ledStep - 4) / 2)} y={82.5} textAnchor="middle" fontSize="5" fill="#94A3B8">
                     {t.label}
                   </text>
                 </g>
               );
             })}
 
-          {/* Live DO LED Row */}
-          <text x={12} y={103} fontSize="6.5" fontWeight="600" fill="#94A3B8">
-            {component.brand === 'mitsubishi' ? 'OUT' : 'DO'}
-          </text>
-          {terminals
-            .filter((t) => t.role === 'DO')
-            .slice(0, 7)
-            .map((t, idx) => {
+            {/* Live DO LED Row */}
+            <text x={11} y={98} fontSize="6" fontWeight="600" fill="#94A3B8">
+              {component.brand === 'mitsubishi' ? 'OUT' : 'DO'}
+            </text>
+            {doTerminals.slice(0, maxLeds).map((t, idx) => {
               const active = isClosed && Boolean(elecState?.terminals[t.id]?.energized);
               return (
                 <g key={t.id}>
                   <rect
-                    x={28 + idx * 19}
-                    y={96}
-                    width={10.5}
-                    height={6.5}
+                    x={28 + idx * ledStep}
+                    y={92}
+                    width={Math.min(10, ledStep - 4)}
+                    height={5.5}
                     rx={1}
                     fill={active ? '#F59E0B' : '#334155'}
                   />
-                  <text x={33 + idx * 19} y={110} textAnchor="middle" fontSize="5.2" fill="#94A3B8">
+                  <text x={28 + idx * ledStep + Math.min(5, (ledStep - 4) / 2)} y={104.5} textAnchor="middle" fontSize="5" fill="#94A3B8">
                     {t.label}
                   </text>
                 </g>
               );
             })}
 
-          {/* Ethernet RJ45 + RS485 Port */}
-          <rect x={w - 40} y={86} width={26} height={22} rx={2} fill="#0F172A" stroke="#475569" strokeWidth={0.8} />
-          <rect x={w - 34} y={91} width={14} height={11} rx={1} fill="#334155" />
-        </g>
-      )}
+            {/* Ethernet RJ45 + RS485 Port */}
+            <rect x={w - 38} y={84} width={24} height={22} rx={2} fill="#0F172A" stroke="#475569" strokeWidth={0.8} />
+            <rect x={w - 33} y={89} width={14} height={11} rx={1} fill="#334155" />
+          </g>
+        );
+      })()}
 
       {component.type === 'MODBUS_GATEWAY' && (
         <g>
           {/* MOXA industrial teal/dark-slate metallic chassis */}
-          <rect x={5} y={38} width={w - 10} height={82} rx={3} fill="#0F4C5C" stroke="#06283D" strokeWidth={1} />
-          <rect x={8} y={41} width={w - 16} height={16} rx={1.5} fill="#065F46" />
-          <text x={w / 2} y={51.5} textAnchor="middle" fontSize="7.2" fontWeight="800" fill="#ECFDF5">
+          <rect x={5} y={40} width={w - 10} height={74} rx={3} fill="#0F4C5C" stroke="#06283D" strokeWidth={1} />
+          <rect x={8} y={43} width={w - 16} height={14} rx={1.5} fill="#065F46" />
+          <text x={w / 2} y={52.5} textAnchor="middle" fontSize="7" fontWeight="800" fill="#ECFDF5">
             MGate MB3170
           </text>
           {/* Status LEDs */}
@@ -740,20 +793,20 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
             { label: 'TX/RX', on: isEnergized, color: '#38BDF8' },
           ].map((led, idx) => (
             <g key={led.label}>
-              <circle cx={16} cy={64 + idx * 8.5} r={2.3} fill={led.on ? led.color : '#334155'} />
-              <text x={22} y={66.2 + idx * 8.5} fontSize="5.5" fontWeight="600" fill="#CBD5E1">
+              <circle cx={15} cy={63 + idx * 8} r={2.2} fill={led.on ? led.color : '#334155'} />
+              <text x={21} y={65 + idx * 8} fontSize="5.3" fontWeight="600" fill="#CBD5E1">
                 {led.label}
               </text>
             </g>
           ))}
           {/* Ethernet RJ45 + Serial DB9 */}
-          <rect x={w - 36} y={62} width={22} height={18} rx={2} fill="#1E293B" stroke="#94A3B8" strokeWidth={0.8} />
-          <rect x={w - 31} y={66} width={12} height={10} rx={1} fill="#0F172A" />
-          <rect x={w - 38} y={86} width={26} height={14} rx={3} fill="#CBD5E1" stroke="#475569" strokeWidth={0.8} />
-          <text x={w - 25} y={95.5} textAnchor="middle" fontSize="5.5" fontWeight="700" fill="#0F172A">
+          <rect x={w - 35} y={61} width={22} height={17} rx={2} fill="#1E293B" stroke="#94A3B8" strokeWidth={0.8} />
+          <rect x={w - 30} y={65} width={12} height={9} rx={1} fill="#0F172A" />
+          <rect x={w - 37} y={83} width={26} height={13} rx={3} fill="#CBD5E1" stroke="#475569" strokeWidth={0.8} />
+          <text x={w - 24} y={91.5} textAnchor="middle" fontSize="5.3" fontWeight="700" fill="#0F172A">
             RS-485
           </text>
-          <text x={w / 2} y={113} textAnchor="middle" fontSize="6" fontWeight="700" fill="#99F6E4">
+          <text x={w / 2} y={108} textAnchor="middle" fontSize="5.8" fontWeight="700" fill="#99F6E4">
             MODBUS TCP/RTU
           </text>
         </g>
@@ -762,35 +815,35 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
       {component.type === 'ETH_SWITCH' && (
         <g>
           {/* MOXA EDS-305 5-port industrial DIN Ethernet Switch */}
-          <rect x={5} y={38} width={w - 10} height={82} rx={3} fill="#1E293B" stroke="#0F172A" strokeWidth={1} />
-          <rect x={8} y={41} width={w - 16} height={15} rx={1.5} fill="#047857" />
-          <text x={w / 2} y={51} textAnchor="middle" fontSize="7.5" fontWeight="800" fill="#FFFFFF">
+          <rect x={5} y={40} width={w - 10} height={74} rx={3} fill="#1E293B" stroke="#0F172A" strokeWidth={1} />
+          <rect x={8} y={43} width={w - 16} height={13} rx={1.5} fill="#047857" />
+          <text x={w / 2} y={52} textAnchor="middle" fontSize="7.2" fontWeight="800" fill="#FFFFFF">
             EDS-305 5P
           </text>
           {/* Top Power/Fault LEDs */}
-          <circle cx={18} cy={63} r={2.5} fill={isEnergized ? '#22C55E' : '#475569'} />
-          <text x={24} y={65} fontSize="5.5" fill="#CBD5E1">
+          <circle cx={18} cy={62} r={2.3} fill={isEnergized ? '#22C55E' : '#475569'} />
+          <text x={24} y={64} fontSize="5.2" fill="#CBD5E1">
             P1
           </text>
-          <circle cx={44} cy={63} r={2.5} fill={isEnergized ? '#22C55E' : '#475569'} />
-          <text x={50} y={65} fontSize="5.5" fill="#CBD5E1">
+          <circle cx={44} cy={62} r={2.3} fill={isEnergized ? '#22C55E' : '#475569'} />
+          <text x={50} y={64} fontSize="5.2" fill="#CBD5E1">
             P2
           </text>
-          <circle cx={72} cy={63} r={2.5} fill="#475569" />
-          <text x={78} y={65} fontSize="5.5" fill="#CBD5E1">
+          <circle cx={72} cy={62} r={2.3} fill="#475569" />
+          <text x={78} y={64} fontSize="5.2" fill="#CBD5E1">
             FLT
           </text>
           {/* 5 Metallic RJ45 Ethernet Ports */}
           {[0, 1, 2, 3, 4].map((portIdx) => {
             const px = 11 + (portIdx % 3) * 28;
-            const py = portIdx < 3 ? 71 : 94;
+            const py = portIdx < 3 ? 69 : 90;
             return (
               <g key={portIdx}>
-                <rect x={px} y={py} width={23} height={18} rx={2} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.8} />
-                <rect x={px + 4} y={py + 4} width={15} height={10} rx={1} fill="#0F172A" />
-                <circle cx={px + 4} cy={py + 2.5} r={1.4} fill={isEnergized && portIdx < 3 ? '#22C55E' : '#64748B'} />
-                <circle cx={px + 19} cy={py + 2.5} r={1.4} fill={isEnergized && portIdx < 2 ? '#F59E0B' : '#64748B'} />
-                <text x={px + 11.5} y={py + 12} textAnchor="middle" fontSize="5" fontWeight="700" fill="#94A3B8">
+                <rect x={px} y={py} width={23} height={17} rx={2} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.8} />
+                <rect x={px + 4} y={py + 4} width={15} height={9} rx={1} fill="#0F172A" />
+                <circle cx={px + 4} cy={py + 2.3} r={1.3} fill={isEnergized && portIdx < 3 ? '#22C55E' : '#64748B'} />
+                <circle cx={px + 19} cy={py + 2.3} r={1.3} fill={isEnergized && portIdx < 2 ? '#F59E0B' : '#64748B'} />
+                <text x={px + 11.5} y={py + 11} textAnchor="middle" fontSize="5" fontWeight="700" fill="#94A3B8">
                   P{portIdx + 1}
                 </text>
               </g>
@@ -891,9 +944,9 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
               {/* Backlit Schneider PowerLogic / Acti9 Energy Meter LCD */}
               <rect
                 x={w < 70 ? 5 : 8}
-                y={40}
+                y={41}
                 width={w - (w < 70 ? 10 : 16)}
-                height={46}
+                height={43}
                 rx={3}
                 fill="#0F172A"
                 stroke="#334155"
@@ -901,15 +954,15 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
               />
               <rect
                 x={w < 70 ? 7 : 12}
-                y={44}
+                y={44.5}
                 width={w - (w < 70 ? 14 : 24)}
-                height={38}
+                height={36}
                 rx={2}
                 fill={isEnergized ? '#064E3B' : '#1E293B'}
               />
               <text
                 x={w / 2}
-                y={60}
+                y={59.5}
                 textAnchor="middle"
                 fontSize={w > 130 ? '13' : w < 70 ? '8' : '10.5'}
                 fontWeight="700"
@@ -920,7 +973,7 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
               </text>
               <text
                 x={w / 2}
-                y={74}
+                y={73}
                 textAnchor="middle"
                 fontSize={w > 130 ? '8.5' : w < 70 ? '6.5' : '7.5'}
                 fill={isEnergized ? '#A7F3D0' : '#64748B'}
@@ -935,25 +988,25 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
                   : '--- V'}
               </text>
               {/* Pulse LED & Tactical Buttons */}
-              <circle cx={w < 70 ? 12 : 18} cy={96} r={2.8} fill={isEnergized ? '#22C55E' : '#94A3B8'} />
+              <circle cx={w < 70 ? 12 : 18} cy={93} r={2.8} fill={isEnergized ? '#22C55E' : '#94A3B8'} />
               {w > 130 && (
                 <>
-                  <rect x={w / 2 - 22} y={91} width={12} height={8} rx={1.5} fill="#334155" />
-                  <rect x={w / 2 - 6} y={91} width={12} height={8} rx={1.5} fill="#334155" />
-                  <rect x={w / 2 + 10} y={91} width={12} height={8} rx={1.5} fill="#334155" />
+                  <rect x={w / 2 - 22} y={89} width={12} height={8} rx={1.5} fill="#334155" />
+                  <rect x={w / 2 - 6} y={89} width={12} height={8} rx={1.5} fill="#334155" />
+                  <rect x={w / 2 + 10} y={89} width={12} height={8} rx={1.5} fill="#334155" />
                 </>
               )}
-              <text x={w / 2} y={113} textAnchor="middle" fontSize={w < 70 ? '5.8' : '7.5'} fontWeight="700" fill="#334155">
+              <text x={w / 2} y={110} textAnchor="middle" fontSize={w < 70 ? '5.8' : '7.5'} fontWeight="700" fill="#334155">
                 {w < 70 ? 'iEM2050' : component.series}
               </text>
             </g>
           ) : component.type === 'CONTACTOR' ? (
             <g onClick={onToggleBreaker} className="cursor-pointer">
-              <rect x={5} y={40} width={w - 10} height={74} rx={2.5} fill="#F8FAFC" stroke="#CBD5E1" strokeWidth={0.9} />
+              <rect x={5} y={40} width={w - 10} height={73} rx={2.5} fill="#F8FAFC" stroke="#CBD5E1" strokeWidth={0.9} />
               {/* Contactor mechanical flag */}
               <rect
                 x={w / 2 - 9}
-                y={50}
+                y={49}
                 width={18}
                 height={12}
                 rx={2}
@@ -961,16 +1014,16 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
                 stroke="#64748B"
                 strokeWidth={0.7}
               />
-              <text x={w / 2} y={59} textAnchor="middle" fontSize="7.5" fontWeight="800" fill={isClosed ? '#FFFFFF' : '#334155'}>
+              <text x={w / 2} y={58} textAnchor="middle" fontSize="7.5" fontWeight="800" fill={isClosed ? '#FFFFFF' : '#334155'}>
                 {isClosed ? 'ON' : 'OFF'}
               </text>
-              <text x={w / 2} y={80} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0F172A" className="font-mono-tabular">
+              <text x={w / 2} y={78} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0F172A" className="font-mono-tabular">
                 {component.ratingA}A
               </text>
-              <text x={w / 2} y={93} textAnchor="middle" fontSize="6.5" fontWeight="700" fill="#475569">
+              <text x={w / 2} y={91} textAnchor="middle" fontSize="6.5" fontWeight="700" fill="#475569">
                 {component.series}
               </text>
-              <circle cx={w / 2} cy={104} r={3} fill={isClosed && isEnergized ? '#22C55E' : '#94A3B8'} />
+              <circle cx={w / 2} cy={103} r={3} fill={isClosed && isEnergized ? '#22C55E' : '#94A3B8'} />
             </g>
           ) : (
             <g onClick={onToggleBreaker} className="cursor-pointer">
@@ -1002,20 +1055,26 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
 
       {/* Screw Terminals (Top & Bottom) */}
       {terminals.map((term) => {
-        const cx = term.slotOffset * MOD_WIDTH;
-        const cy = term.side === 'top' ? 12 : h - 12;
+        const { cx, cy, hasTwoTier } = getTerminalLocalCoords(term, terminals, h, MOD_WIDTH);
         const tState = elecState?.terminals[term.id];
         const key = `${component.id}::${term.id}`;
         const sameSideCount = terminals.filter((t) => t.side === term.side).length;
-        const isCompact = sameSideCount / component.modules > 1.3;
+        const density: 'standard' | 'compact' | 'dense' =
+          sameSideCount >= 14 || sameSideCount / Math.max(0.5, component.modules) >= 2.6
+            ? 'dense'
+            : sameSideCount / Math.max(0.5, component.modules) > 1.3
+            ? 'compact'
+            : 'standard';
         return (
           <ScrewTerminal
             key={term.id}
             cx={cx}
             cy={cy}
             label={term.label}
+            role={term.role}
             side={term.side}
-            compact={isCompact}
+            hasTwoTier={hasTwoTier}
+            density={density}
             energized={tState?.energized ?? false}
             faulted={tState?.faulted ?? false}
             isHovered={hoveredTerminalKey === key}

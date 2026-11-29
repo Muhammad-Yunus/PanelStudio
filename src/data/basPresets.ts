@@ -291,11 +291,11 @@ function buildBasHighscopePreset(): PanelProject {
   // Control MCB, PSU, PLC, and MOXA power & signal wiring
   pushWire('bus-bas-l1', 'pin-17', 'bas-mcb-ctrl', 'top-0', 'L1', 2.5);
   pushWire('bas-mcb-ctrl', 'bot-0', 'bas-psu', 'bot-0', 'L1', 2.5);
-  pushWire('bus-bas-n', 'pin-36', 'bas-psu', 'bot-1', 'N', 2.5);
+  pushWire('bus-bas-n', 'pin-38', 'bas-psu', 'bot-1', 'N', 2.5);
   pushWire('bas-psu', 'bot-2', 'bus-bas-pe', 'pin-0', 'PE', 2.5);
 
   pushWire('bas-mcb-ctrl', 'bot-0', 'bas-plc', 'top-0', 'L1', 1.5);
-  pushWire('bus-bas-n', 'pin-37', 'bas-plc', 'top-1', 'N', 1.5);
+  pushWire('bus-bas-n', 'pin-39', 'bas-plc', 'top-1', 'N', 1.5);
   pushWire('bas-plc', 'top-2', 'bus-bas-pe', 'pin-1', 'PE', 1.5);
 
   // 24VDC Distribution & COM
@@ -360,7 +360,7 @@ function buildBasHighscopePreset(): PanelProject {
       { id: 'bus-bas-l1', kind: 'L', label: 'L1', x: 95, y: 18, terminalsCount: 18, color: 'amber', orientation: 'horizontal' },
       { id: 'bus-bas-l2', kind: 'L', label: 'L2', x: 95, y: 48, terminalsCount: 18, color: 'slate', orientation: 'horizontal' },
       { id: 'bus-bas-l3', kind: 'L', label: 'L3', x: 95, y: 78, terminalsCount: 18, color: 'slate', orientation: 'horizontal' },
-      { id: 'bus-bas-n', kind: 'N', label: 'N', x: 95, y: 108, terminalsCount: 38, color: 'blue', orientation: 'horizontal' },
+      { id: 'bus-bas-n', kind: 'N', label: 'N', x: 95, y: 108, terminalsCount: 40, color: 'blue', orientation: 'horizontal' },
       { id: 'bus-bas-pe', kind: 'PE', label: 'PE', x: 880, y: 970, terminalsCount: 10, color: 'green', orientation: 'horizontal' },
       { id: 'bus-bas-24p', kind: 'DC24_PLUS', label: '+24V', x: 420, y: 970, terminalsCount: 6, color: 'red', orientation: 'horizontal' },
       { id: 'bus-bas-24m', kind: 'DC24_MINUS', label: '0V', x: 640, y: 970, terminalsCount: 8, color: 'slate', orientation: 'horizontal' },
@@ -847,10 +847,10 @@ function buildPanelUtamaPreset(): PanelProject {
     { id: 'uw-34', fromId: 'ut-plc', fromTerminal: 'bot-2', toId: 'ut-k2', toTerminal: 'top-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-35', fromId: 'ut-plc', fromTerminal: 'bot-3', toId: 'ut-k3', toTerminal: 'top-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
 
-    // RS-485 Modbus RTU Daisy Chain (1P Meters + 3P iEM3255 -> MOXA MB3170)
-    { id: 'uw-36', fromId: 'ut-mtr-l1', fromTerminal: 'bot-1', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
-    { id: 'uw-37', fromId: 'ut-mtr-l2', fromTerminal: 'bot-1', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
-    { id: 'uw-38', fromId: 'ut-mtr-l3', fromTerminal: 'bot-1', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    // RS-485 Modbus RTU Daisy Chain (1P Meters -> 3P iEM3255 -> MOXA MB3170)
+    { id: 'uw-36', fromId: 'ut-mtr-l1', fromTerminal: 'bot-1', toId: 'ut-mtr-l2', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-37', fromId: 'ut-mtr-l2', fromTerminal: 'bot-1', toId: 'ut-mtr-l3', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-38', fromId: 'ut-mtr-l3', fromTerminal: 'bot-1', toId: 'ut-mtr-3p', toTerminal: 'top-4', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-39', fromId: 'ut-mtr-3p', fromTerminal: 'top-4', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-40', fromId: 'ut-mtr-3p', fromTerminal: 'bot-4', toId: 'ut-gw', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
   ];
