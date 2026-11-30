@@ -24,7 +24,6 @@ import {
 import type {
   BusbarBlock,
   CableDuct,
-  CombBusbar,
   DinRail,
   PanelComponent,
   PanelProject,
@@ -299,13 +298,23 @@ function adaptAndPlaceBusbars(
       case 'PE':
         return 1;
       case 'L':
+      case 'L1':
         return 2;
-      case 'DC24_PLUS':
+      case 'L2':
         return 3;
-      case 'DC24_MINUS':
+      case 'L3':
         return 4;
-      default:
+      case 'DC24_PLUS':
         return 5;
+      case 'DC12_PLUS':
+        return 6;
+      case 'DC5_PLUS':
+        return 7;
+      case 'GND_DC':
+      case 'DC24_MINUS':
+        return 8;
+      default:
+        return 9;
     }
   };
 
@@ -437,60 +446,6 @@ function adaptAndPlaceBusbars(
   }
 
   return { busbars: placed, wires: nextWires };
-}
-
-function rebuildCombBusbarsForMovedRails(
-  oldCombs: CombBusbar[],
-  rails: DinRail[],
-  components: PanelComponent[]
-): CombBusbar[] {
-  if (oldCombs.length === 0) return [];
-  const nextCombs: CombBusbar[] = [];
-
-  for (const rail of rails) {
-    const branch1p = components
-      .filter((c) => c.railId === rail.id && c.type === 'MCB' && c.poles === '1P' && c.modules === 1)
-      .sort((a, b) => a.positionMod - b.positionMod);
-
-    let run: PanelComponent[] = [];
-    let runSum = 0;
-    const flush = () => {
-      if (run.length >= 2) {
-        const first = run[0];
-        const last = run[run.length - 1];
-        nextCombs.push({
-          id: `comb-auto-${nextCombs.length + 1}`,
-          railId: rail.id,
-          side: 'top',
-          startMod: first.positionMod,
-          endMod: last.positionMod + last.modules - 0.5,
-          poles: '1P',
-          ratingA: 63,
-          brand: first.brand || 'schneider',
-          partNumber: 'A9XPH112',
-          conductor: 'L1',
-        });
-      }
-      run = [];
-      runSum = 0;
-    };
-
-    for (const br of branch1p) {
-      const prev = run[run.length - 1];
-      const contiguous = prev ? Math.abs(prev.positionMod + prev.modules - br.positionMod) < 0.05 : true;
-      if (contiguous && runSum + br.ratingA <= 63) {
-        run.push(br);
-        runSum += br.ratingA;
-      } else {
-        flush();
-        run = [br];
-        runSum = br.ratingA;
-      }
-    }
-    flush();
-  }
-
-  return nextCombs;
 }
 
 export function tryRelayoutToTargetSize(
@@ -657,11 +612,6 @@ export function tryRelayoutToTargetSize(
         continue;
       }
 
-      const nextCombBusbars =
-        options.preserveWires === false
-          ? project.combBusbars
-          : rebuildCombBusbarsForMovedRails(project.combBusbars, candidateRails, placedComps);
-
       const candidateProject: PanelProject = {
         ...project,
         settings: baseSettings,
@@ -669,7 +619,7 @@ export function tryRelayoutToTargetSize(
         components: placedComps,
         ducts: cleanDucts,
         busbars: busResult.busbars,
-        combBusbars: nextCombBusbars,
+        combBusbars: [],
         wires: busResult.wires,
       };
 

@@ -37,7 +37,6 @@ import type {
   BusbarBlock,
   CableDuct,
   CatalogItem,
-  CombBusbar,
   DinRail,
   PanelComponent,
   PanelProject,
@@ -94,7 +93,7 @@ export const aiActionSchema = z.discriminatedUnion('type', [
       railIndex: z.number().int().min(0).max(5).optional(),
       positionMod: z.number().min(0).max(35).optional(),
       loadKw: z.number().min(0).max(100).optional(),
-      cableCrossSectionMm2: z.number().min(0.5).max(35).optional(),
+      cableCrossSectionMm2: z.number().min(0.5).max(150).optional(),
       isOn: z.boolean().optional(),
     }),
   }),
@@ -115,7 +114,6 @@ export const aiActionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('reroute_wires'),
-    rebuildCombBusbars: z.boolean().optional().default(true),
     rebuildDuctingFirst: z.boolean().optional().default(false),
   }),
   z.object({
@@ -210,14 +208,14 @@ function ensureBusbar(
   return newBus;
 }
 
-function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): void {
+function rerouteAllPanelWires(project: PanelProject): void {
   const components = project.components.filter((c) => c.type !== 'BLANKING_PLATE');
   // Remove previously auto-created distribution busbars so repeated reroutes never accumulate duplicates
   project.busbars = project.busbars.filter((b) => !b.id.startsWith('bus-dist-'));
+  project.combBusbars = [];
   project.wires = [];
 
   if (components.length === 0) {
-    if (rebuildCombs) project.combBusbars = [];
     return;
   }
 
@@ -255,19 +253,27 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
   };
 
   const getPowerOut = (c: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
-    const side = c.supplyDirection === 'bottom' ? 'top' : 'bottom';
     const terms = getTerminalsForComponent(c);
+    if (c.catalogId === 'cat-meter-iem2050' || (c.type === 'METER' && c.modules <= 1.2)) {
+      if (role === 'L1') return terms.find((t) => t.id === 'bot-lout') || terms.find((t) => t.role === 'L1');
+      if (role === 'N') return terms.find((t) => t.id === 'top-n2') || terms.find((t) => t.role === 'N');
+    }
+    const side = c.supplyDirection === 'bottom' ? 'top' : 'bottom';
     return terms.find((t) => t.side === side && t.role === role) || terms.find((t) => t.role === role);
   };
   const getPowerIn = (c: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
-    const side = c.supplyDirection === 'bottom' ? 'bottom' : 'top';
     const terms = getTerminalsForComponent(c);
+    if (c.catalogId === 'cat-meter-iem2050' || (c.type === 'METER' && c.modules <= 1.2)) {
+      if (role === 'L1') return terms.find((t) => t.id === 'bot-lin') || terms.find((t) => t.role === 'L1');
+      if (role === 'N') return terms.find((t) => t.id === 'top-n1') || terms.find((t) => t.role === 'N');
+    }
+    const side = c.supplyDirection === 'bottom' ? 'bottom' : 'top';
     return terms.find((t) => t.side === side && t.role === role) || terms.find((t) => t.role === role);
   };
 
-  const l1Bus = project.busbars.find((b) => b.kind === 'L' && b.label === 'L1');
-  const l2Bus = project.busbars.find((b) => b.kind === 'L' && b.label === 'L2');
-  const l3Bus = project.busbars.find((b) => b.kind === 'L' && b.label === 'L3');
+  const l1Bus = project.busbars.find((b) => b.kind === 'L1' || (b.kind === 'L' && b.label === 'L1'));
+  const l2Bus = project.busbars.find((b) => b.kind === 'L2' || (b.kind === 'L' && b.label === 'L2'));
+  const l3Bus = project.busbars.find((b) => b.kind === 'L3' || (b.kind === 'L' && b.label === 'L3'));
 
   const incomerCandidates = components.filter(
     (c) => c.type === 'ISOLATOR' || c.type === 'RCD' || c.type === 'MCB' || c.type === 'ATS'
@@ -315,84 +321,26 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     if (vn) addWire(nBus.id, 'pin-0', meter3p.id, vn.id, 'N', 4);
   }
 
-  // Group branch MCBs/RCBOs/AFDDs per rail with optional comb busbars
-  const combBusbars: CombBusbar[] = rebuildCombs ? [] : [...project.combBusbars];
+  // Feed branch MCBs/RCBOs/AFDDs cleanly via smart busbar branching (max 2 wires per port)
   const branchBreakers = components.filter(
     (c) =>
       c.id !== mainIncomer.id &&
       (c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD' || c.type === 'FUSE')
   );
 
-  const byRail = new Map<string, PanelComponent[]>();
   for (const br of branchBreakers) {
-    const list = byRail.get(br.railId) || [];
-    list.push(br);
-    byRail.set(br.railId, list);
-  }
-
-  for (const [railId, list] of byRail.entries()) {
-    list.sort((a, b) => a.positionMod - b.positionMod);
-    let run: PanelComponent[] = [];
-    let runSum = 0;
-
-    const flush = () => {
-      if (run.length === 0) return;
-      const first = run[0];
-      if (rebuildCombs && run.length >= 2) {
-        const last = run[run.length - 1];
-        combBusbars.push({
-          id: `comb-ai-${combBusbars.length + 1}`,
-          railId,
-          side: 'top',
-          startMod: first.positionMod,
-          endMod: last.positionMod + last.modules - 0.5,
-          poles: '1P',
-          ratingA: 63,
-          brand: 'schneider',
-          partNumber: 'A9XPH112',
-          conductor: 'L1',
-        });
-        const fL1 = getPowerOut(activeFeeder, 'L1');
-        const bL1 = getPowerIn(first, 'L1');
-        if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, first.id, bL1.id, 'L1', 6);
-        for (const r of run) r.sourceId = activeFeeder.id;
-      } else {
-        for (const br of run) {
-          const fL1 = getPowerOut(activeFeeder, 'L1');
-          const bL1 = getPowerIn(br, 'L1');
-          if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, br.id, bL1.id, 'L1', 2.5);
-          const bN = getPowerIn(br, 'N');
-          if (bN) addWire(nBus.id, 'pin-0', br.id, bN.id, 'N', 2.5);
-          br.sourceId = activeFeeder.id;
-        }
-      }
-      run = [];
-      runSum = 0;
-    };
-
-    for (const br of list) {
-      const canComb = br.type === 'MCB' && br.poles === '1P' && br.modules === 1;
-      const prev = run[run.length - 1];
-      const contiguous = prev ? Math.abs(prev.positionMod + prev.modules - br.positionMod) < 0.05 : true;
-      if (canComb && contiguous && runSum + br.ratingA <= 63) {
-        run.push(br);
-        runSum += br.ratingA;
-      } else {
-        flush();
-        if (canComb) {
-          run.push(br);
-          runSum = br.ratingA;
-        } else {
-          const fL1 = getPowerOut(activeFeeder, 'L1');
-          const bL1 = getPowerIn(br, 'L1');
-          if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, br.id, bL1.id, 'L1', 2.5);
-          const bN = getPowerIn(br, 'N');
-          if (bN) addWire(nBus.id, 'pin-0', br.id, bN.id, 'N', 2.5);
-          br.sourceId = activeFeeder.id;
-        }
-      }
-    }
-    flush();
+    const fL1 = getPowerOut(activeFeeder, 'L1');
+    const bL1 = getPowerIn(br, 'L1');
+    if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, br.id, bL1.id, 'L1', 2.5);
+    const fL2 = getPowerOut(activeFeeder, 'L2');
+    const bL2 = getPowerIn(br, 'L2');
+    if (fL2 && bL2) addWire(activeFeeder.id, fL2.id, br.id, bL2.id, 'L2', 2.5);
+    const fL3 = getPowerOut(activeFeeder, 'L3');
+    const bL3 = getPowerIn(br, 'L3');
+    if (fL3 && bL3) addWire(activeFeeder.id, fL3.id, br.id, bL3.id, 'L3', 2.5);
+    const bN = getPowerIn(br, 'N');
+    if (bN) addWire(nBus.id, 'pin-0', br.id, bN.id, 'N', 2.5);
+    br.sourceId = activeFeeder.id;
   }
 
   const acSupply = branchBreakers[0] || activeFeeder;
@@ -471,14 +419,22 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
       const gwSig = terms.find((t) => t.role === 'SIGNAL');
       const mTargets = [meter3p, ...meter1pList.slice(0, 2)].filter((m): m is PanelComponent => Boolean(m));
       if (gwSig && mTargets.length > 0) {
+        const getRs485Sig = (m: PanelComponent) => {
+          const ts = getTerminalsForComponent(m);
+          return (
+            ts.find((t) => t.id === 'bot-a') ||
+            ts.find((t) => t.side === 'bottom' && t.role === 'SIGNAL') ||
+            ts.find((t) => t.role === 'SIGNAL')
+          );
+        };
         // Daisy-chain RS-485 meters cleanly into gateway (max 2 wires per RS-485 terminal)
         for (let i = 0; i < mTargets.length; i++) {
           const cur = mTargets[i];
-          const curSig = getTerminalsForComponent(cur).find((t) => t.role === 'SIGNAL');
+          const curSig = getRs485Sig(cur);
           if (!curSig) continue;
           if (i + 1 < mTargets.length) {
             const nxt = mTargets[i + 1];
-            const nxtSig = getTerminalsForComponent(nxt).find((t) => t.role === 'SIGNAL');
+            const nxtSig = getRs485Sig(nxt);
             if (nxtSig) addWire(cur.id, curSig.id, nxt.id, nxtSig.id, 'SIGNAL', 0.75);
           } else {
             addWire(cur.id, curSig.id, gw.id, gwSig.id, 'SIGNAL', 0.75);
@@ -536,8 +492,6 @@ function rerouteAllPanelWires(project: PanelProject, rebuildCombs: boolean): voi
     b.x = resolved.x;
     b.y = resolved.y;
   }
-
-  if (rebuildCombs) project.combBusbars = combBusbars;
 }
 
 function autoWireSingleComponent(project: PanelProject, comp: PanelComponent): void {
@@ -847,7 +801,7 @@ export function applyAiPanelActions(
       if (appliedResult && appliedResult.fits) {
         Object.assign(next, appliedResult.project);
         if (action.rerouteWires && next.components.length > 0) {
-          rerouteAllPanelWires(next, true);
+          rerouteAllPanelWires(next);
           const recheck = tryRelayoutToTargetSize(
             next,
             appliedResult.metrics.widthMm,
@@ -881,7 +835,7 @@ export function applyAiPanelActions(
 
       Object.assign(next, opt.best.project);
       if (action.rerouteWires && next.components.length > 0) {
-        rerouteAllPanelWires(next, true);
+        rerouteAllPanelWires(next);
         const stabilized = tryRelayoutToTargetSize(
           next,
           opt.best.metrics.widthMm,
@@ -1123,10 +1077,8 @@ export function applyAiPanelActions(
       if (action.rebuildDuctingFirst) {
         next.ducts = buildAutoDuctsForRails(next.rails, true, getActivePanelBounds(next));
       }
-      rerouteAllPanelWires(next, action.rebuildCombBusbars);
-      changeLog.push(
-        `Rerouted ${next.wires.length} conductor/signal wires${action.rebuildCombBusbars ? ` & ${next.combBusbars.length} comb busbars` : ''}`
-      );
+      rerouteAllPanelWires(next);
+      changeLog.push(`Rerouted ${next.wires.length} conductor/signal wires`);
     }
   }
 

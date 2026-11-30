@@ -54,7 +54,8 @@ export type DeviceType =
   | 'TERMINAL_BLOCK'
   | 'BLANKING_PLATE'
   | 'SERVICE_SOCKET'
-  | 'WIRING_DUCT';
+  | 'WIRING_DUCT'
+  | 'BUSBAR';
 
 export type TerminalRole =
   | 'L1'
@@ -150,12 +151,23 @@ export interface PanelComponent {
 
 export interface BusbarBlock {
   id: string;
-  kind: 'N' | 'PE' | 'L' | 'DC24_PLUS' | 'DC24_MINUS';
+  kind:
+    | 'N'
+    | 'PE'
+    | 'GND_DC'
+    | 'DC24_PLUS'
+    | 'DC12_PLUS'
+    | 'DC5_PLUS'
+    | 'L1'
+    | 'L2'
+    | 'L3'
+    | 'L'
+    | 'DC24_MINUS';
   label: string;
   x: number;
   y: number;
   terminalsCount: number;
-  color: 'blue' | 'green' | 'amber' | 'red' | 'slate';
+  color: 'blue' | 'green' | 'amber' | 'red' | 'slate' | 'orange' | 'purple' | 'brown' | 'gray';
   orientation?: 'horizontal' | 'vertical';
 }
 
@@ -172,7 +184,7 @@ export interface CombBusbar {
   conductor: 'L1' | 'L2' | 'L3' | 'L1+N';
 }
 
-export type WireType = 'L1' | 'L2' | 'L3' | 'N' | 'PE' | 'DC24' | 'DC0' | 'SIGNAL';
+export type WireType = 'L1' | 'L2' | 'L3' | 'N' | 'PE' | 'DC24' | 'DC12' | 'DC5' | 'DC0' | 'SIGNAL';
 
 export interface WireConnection {
   id: string;
@@ -260,7 +272,19 @@ export interface ValidationIssue {
 
 export interface TerminalElectricalState {
   energized: boolean;
-  potential: 'L1' | 'L2' | 'L3' | 'N' | 'PE' | 'DC24' | 'DC0' | 'SIGNAL_HIGH' | 'SIGNAL_LOW' | 'FLOAT';
+  potential:
+    | 'L1'
+    | 'L2'
+    | 'L3'
+    | 'N'
+    | 'PE'
+    | 'DC24'
+    | 'DC12'
+    | 'DC5'
+    | 'DC0'
+    | 'SIGNAL_HIGH'
+    | 'SIGNAL_LOW'
+    | 'FLOAT';
   voltageV: number;
   faulted: boolean;
 }

@@ -299,48 +299,6 @@ export const ExportSheetView: React.FC<ExportSheetViewProps> = ({
                 </div>
               </div>
 
-              {/* Busbar Combs Table */}
-              {project.combBusbars.length > 0 && (
-                <div className="mt-6">
-                  <h2 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
-                    <ClipboardList className="w-4 h-4 text-slate-500" />
-                    Busbar combs
-                  </h2>
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 border-y border-slate-200 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
-                        <th className="py-2 px-2">#</th>
-                        <th className="py-2 px-2">Type</th>
-                        <th className="py-2 px-2">Brand</th>
-                        <th className="py-2 px-2">Part Number</th>
-                        <th className="py-2 px-2">Conductors</th>
-                        <th className="py-2 px-2">Span (Mod)</th>
-                        <th className="py-2 px-2">Side</th>
-                        <th className="py-2 px-2">Inc, A</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {project.combBusbars.map((comb, idx) => (
-                        <tr key={comb.id}>
-                          <td className="py-2 px-2 font-mono-tabular text-slate-400">{idx + 1}</td>
-                          <td className="py-2 px-2 font-medium text-slate-800">{comb.poles}</td>
-                          <td className="py-2 px-2 text-slate-600">{BRAND_META[comb.brand].short}</td>
-                          <td className="py-2 px-2 font-mono-tabular text-slate-600">{comb.partNumber}</td>
-                          <td className="py-2 px-2 font-mono-tabular text-slate-600">{comb.conductor}</td>
-                          <td className="py-2 px-2 font-mono-tabular text-slate-600">
-                            {comb.startMod} – {comb.endMod}
-                          </td>
-                          <td className="py-2 px-2 capitalize text-slate-600">{comb.side}</td>
-                          <td className="py-2 px-2 font-mono-tabular font-semibold text-slate-900">
-                            {comb.ratingA}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
               {/* 3.5cm Wiring Ducts Schedule */}
               {(project.ducts?.length ?? 0) > 0 && (
                 <div className="mt-6">

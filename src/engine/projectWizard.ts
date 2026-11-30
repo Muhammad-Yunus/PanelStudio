@@ -20,7 +20,6 @@ import type {
   BusbarBlock,
   CableDuct,
   CatalogItem,
-  CombBusbar,
   DinRail,
   PanelComponent,
   PanelProject,
@@ -494,8 +493,7 @@ export function generateWizardWithReport(
     dcMinusBus = placeWizBusbar('bus-24m-wiz', 'DC24_MINUS', '0V', 'slate', dcTerms);
   }
 
-  // Auto Wiring & Comb Busbars
-  const combBusbars: CombBusbar[] = [];
+  // Auto Wiring & Busbar Branching
   const draftProject: PanelProject = {
     id: `wiz-proj-${Date.now()}`,
     name: config.projectName.trim() || 'Custom Control Panel',
@@ -522,7 +520,7 @@ export function generateWizardWithReport(
     ducts,
     components,
     busbars,
-    combBusbars,
+    combBusbars: [],
     wires: [],
     plcProgram: [],
   };
@@ -560,12 +558,20 @@ export function generateWizardWithReport(
 
     const getPowerOutputTerminal = (comp: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
       const terms = getTerminalsForComponent(comp);
+      if (comp.catalogId === 'cat-meter-iem2050' || (comp.type === 'METER' && comp.modules <= 1.2)) {
+        if (role === 'L1') return terms.find((t) => t.id === 'bot-lout') || terms.find((t) => t.role === 'L1');
+        if (role === 'N') return terms.find((t) => t.id === 'top-n2') || terms.find((t) => t.role === 'N');
+      }
       const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
       return terms.find((t) => t.side === outSide && t.role === role) || terms.find((t) => t.role === role);
     };
 
     const getPowerInputTerminal = (comp: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
       const terms = getTerminalsForComponent(comp);
+      if (comp.catalogId === 'cat-meter-iem2050' || (comp.type === 'METER' && comp.modules <= 1.2)) {
+        if (role === 'L1') return terms.find((t) => t.id === 'bot-lin') || terms.find((t) => t.role === 'L1');
+        if (role === 'N') return terms.find((t) => t.id === 'top-n1') || terms.find((t) => t.role === 'N');
+      }
       const inSide = comp.supplyDirection === 'bottom' ? 'bottom' : 'top';
       return terms.find((t) => t.side === inSide && t.role === role) || terms.find((t) => t.role === role);
     };
@@ -637,77 +643,15 @@ export function generateWizardWithReport(
       addWire(activeFeeder.id, feederN.id, nBus.id, 'pin-0', 'N', 6);
     }
 
-    // Connect branch MCB / RCBO / AFDD / FUSE per rail, grouping contiguous 1P MCBs under 63A comb busbars
+    // Connect branch MCB / RCBO / AFDD / FUSE cleanly via smart busbar branching (max 2 wires per port)
     const branchBreakers = components.filter(
       (c) =>
         c.id !== mainIncomer.id &&
         (c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD' || c.type === 'FUSE')
     );
 
-    const railBranchGroups = new Map<string, PanelComponent[]>();
     for (const br of branchBreakers) {
-      const arr = railBranchGroups.get(br.railId) || [];
-      arr.push(br);
-      railBranchGroups.set(br.railId, arr);
-    }
-
-    for (const [railId, group] of railBranchGroups.entries()) {
-      group.sort((a, b) => a.positionMod - b.positionMod);
-
-      // Build comb-busbar runs of contiguous 1P MCBs where sum(ratingA) <= 63A
-      let run: PanelComponent[] = [];
-      let runSumA = 0;
-
-      const flushRun = () => {
-        if (run.length === 0) return;
-        const first = run[0];
-        if (run.length >= 2) {
-          const last = run[run.length - 1];
-          combBusbars.push({
-            id: `comb-wiz-${combBusbars.length + 1}`,
-            railId,
-            side: 'top',
-            startMod: first.positionMod,
-            endMod: last.positionMod + last.modules - 0.5,
-            poles: '1P',
-            ratingA: 63,
-            brand: 'schneider',
-            partNumber: 'A9XPH112',
-            conductor: 'L1',
-          });
-          // Feed the first MCB in the comb from activeFeeder
-          const fL1 = getPowerOutputTerminal(activeFeeder, 'L1');
-          const bL1 = getPowerInputTerminal(first, 'L1');
-          if (fL1 && bL1) addWire(activeFeeder.id, fL1.id, first.id, bL1.id, 'L1', 6);
-          for (const item of run) {
-            item.sourceId = activeFeeder.id;
-            item.sourceRole = 'Grid';
-          }
-        } else {
-          connectAcPair(activeFeeder, first, 2.5);
-        }
-        run = [];
-        runSumA = 0;
-      };
-
-      for (const br of group) {
-        const canComb = br.type === 'MCB' && br.poles === '1P' && br.modules === 1;
-        const prev = run[run.length - 1];
-        const contiguous = prev ? Math.abs(prev.positionMod + prev.modules - br.positionMod) < 0.05 : true;
-        if (canComb && contiguous && runSumA + br.ratingA <= 63) {
-          run.push(br);
-          runSumA += br.ratingA;
-        } else {
-          flushRun();
-          if (canComb) {
-            run.push(br);
-            runSumA = br.ratingA;
-          } else {
-            connectAcPair(activeFeeder, br, 2.5);
-          }
-        }
-      }
-      flushRun();
+      connectAcPair(activeFeeder, br, 2.5);
     }
 
     // Choose a dedicated AC branch breaker if available, otherwise activeFeeder
@@ -799,7 +743,11 @@ export function generateWizardWithReport(
       if (fg) addWire(gw.id, fg.id, peBus.id, 'pin-0', 'PE', 1.5);
 
       if (gw.type === 'MODBUS_GATEWAY' && mainMeter) {
-        const meterRs485 = getTerminalsForComponent(mainMeter).find((t) => t.role === 'SIGNAL');
+        const mTerms = getTerminalsForComponent(mainMeter);
+        const meterRs485 =
+          mTerms.find((t) => t.id === 'bot-a') ||
+          mTerms.find((t) => t.side === 'bottom' && t.role === 'SIGNAL') ||
+          mTerms.find((t) => t.role === 'SIGNAL');
         const gwRs485 = terms.find((t) => t.role === 'SIGNAL');
         if (meterRs485 && gwRs485) {
           addWire(mainMeter.id, meterRs485.id, gw.id, gwRs485.id, 'SIGNAL', 0.75);

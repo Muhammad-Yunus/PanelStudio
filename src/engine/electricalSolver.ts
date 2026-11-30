@@ -19,6 +19,12 @@ const BASE_AMPACITY_MM2: Record<number, { in_wall: number; conduit: number; tray
   6: { in_wall: 36, conduit: 41, tray: 46, free_air: 51 },
   10: { in_wall: 50, conduit: 57, tray: 63, free_air: 70 },
   16: { in_wall: 68, conduit: 76, tray: 85, free_air: 94 },
+  25: { in_wall: 89, conduit: 101, tray: 112, free_air: 125 },
+  35: { in_wall: 110, conduit: 125, tray: 138, free_air: 154 },
+  50: { in_wall: 134, conduit: 151, tray: 168, free_air: 188 },
+  70: { in_wall: 171, conduit: 192, tray: 213, free_air: 239 },
+  95: { in_wall: 207, conduit: 232, tray: 258, free_air: 290 },
+  120: { in_wall: 239, conduit: 269, tray: 299, free_air: 336 },
 };
 
 function getTempFactor(tempC: number): number {
@@ -50,10 +56,10 @@ export function getTerminalLocalCoords(
   const hasTwoTier = allTerminals.some((t) => t.side === term.side && t.tier === 1);
   const cx = term.slotOffset * modWidth;
   if (term.side === 'top') {
-    const cy = hasTwoTier ? (term.tier === 1 ? 23 : 9) : 10;
+    const cy = hasTwoTier ? (term.tier === 1 ? 23 : 9) : 9.5;
     return { cx, cy, hasTwoTier };
   }
-  const cy = hasTwoTier ? (term.tier === 1 ? deviceHeight - 23 : deviceHeight - 9) : deviceHeight - 10;
+  const cy = hasTwoTier ? (term.tier === 1 ? deviceHeight - 23 : deviceHeight - 9) : deviceHeight - 9.5;
   return { cx, cy, hasTwoTier };
 }
 
@@ -72,12 +78,17 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
       { id: 'bot-0', label: 'PE', side: 'bottom', slotOffset: 1.0 * scale, role: 'PE' },
     ];
   }
-  if (comp.type === 'METER' && comp.modules <= 1.2) {
+  if (comp.catalogId === 'cat-meter-iem2050' || (comp.type === 'METER' && comp.modules <= 1.2)) {
+    const m = comp.modules;
     return [
-      { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
-      { id: 'top-1', label: 'N', side: 'top', slotOffset: 0.7 * comp.modules, role: 'N', tier: 1 },
-      { id: 'bot-0', label: "L1'", side: 'bottom', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
-      { id: 'bot-1', label: 'D+', side: 'bottom', slotOffset: 0.7 * comp.modules, role: 'SIGNAL', tier: 1 },
+      { id: 'top-n1', label: 'N', side: 'top', slotOffset: 0.27 * m, role: 'N', tier: 0 },
+      { id: 'top-n2', label: 'N', side: 'top', slotOffset: 0.73 * m, role: 'N', tier: 0 },
+      { id: 'top-p-', label: 'P-', side: 'top', slotOffset: 0.27 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'top-p+', label: 'P+', side: 'top', slotOffset: 0.73 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'bot-b', label: 'B', side: 'bottom', slotOffset: 0.27 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'bot-a', label: 'A', side: 'bottom', slotOffset: 0.73 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'bot-lin', label: 'Lin', side: 'bottom', slotOffset: 0.27 * m, role: 'L1', tier: 0 },
+      { id: 'bot-lout', label: 'Lout', side: 'bottom', slotOffset: 0.73 * m, role: 'L1', tier: 0 },
     ];
   }
   if (
@@ -111,6 +122,17 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
     ];
   }
   if (comp.poles === '2P') {
+    if (comp.type === 'CONTACTOR') {
+      const scale = comp.modules / 2;
+      return [
+        { id: 'top-0', label: '1', side: 'top', slotOffset: 0.36 * scale, role: 'L1' },
+        { id: 'top-2', label: '3', side: 'top', slotOffset: 1.0 * scale, role: 'L2' },
+        { id: 'top-1', label: 'A1', side: 'top', slotOffset: 1.64 * scale, role: 'COIL_A1' },
+        { id: 'bot-0', label: '2', side: 'bottom', slotOffset: 0.36 * scale, role: 'L1' },
+        { id: 'bot-2', label: '4', side: 'bottom', slotOffset: 1.0 * scale, role: 'L2' },
+        { id: 'bot-1', label: 'A2', side: 'bottom', slotOffset: 1.64 * scale, role: 'COIL_A2' },
+      ];
+    }
     if (comp.modules < 1.8) {
       return [
         { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
@@ -129,6 +151,19 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
     ];
   }
   if (comp.poles === '3P') {
+    if (comp.type === 'CONTACTOR') {
+      const scale = comp.modules / 2;
+      return [
+        { id: 'top-0', label: '1', side: 'top', slotOffset: 0.32 * scale, role: 'L1', tier: 0 },
+        { id: 'top-2', label: '3', side: 'top', slotOffset: 0.78 * scale, role: 'L2', tier: 1 },
+        { id: 'top-3', label: '5', side: 'top', slotOffset: 1.24 * scale, role: 'L3', tier: 0 },
+        { id: 'top-1', label: 'A1', side: 'top', slotOffset: 1.68 * scale, role: 'COIL_A1', tier: 1 },
+        { id: 'bot-0', label: '2', side: 'bottom', slotOffset: 0.32 * scale, role: 'L1', tier: 0 },
+        { id: 'bot-2', label: '4', side: 'bottom', slotOffset: 0.78 * scale, role: 'L2', tier: 1 },
+        { id: 'bot-3', label: '6', side: 'bottom', slotOffset: 1.24 * scale, role: 'L3', tier: 0 },
+        { id: 'bot-1', label: 'A2', side: 'bottom', slotOffset: 1.68 * scale, role: 'COIL_A2', tier: 1 },
+      ];
+    }
     const scale = comp.modules / 3;
     return [
       { id: 'top-0', label: 'L1', side: 'top', slotOffset: 0.5 * scale, role: 'L1' },
@@ -161,7 +196,7 @@ function nodeKey(entityId: string, terminalId: string): string {
 
 export function solvePanelSimulation(project: PanelProject): SimulationResult {
   const issues: ValidationIssue[] = [];
-  const { settings, components, busbars, combBusbars, wires } = project;
+  const { settings, components, busbars, wires } = project;
 
   // Build Union-Find / Adjacency graph of directly bridged electrical nodes
   const adjacency = new Map<string, Set<string>>();
@@ -191,46 +226,6 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     connectNodes(nodeKey(w.fromId, w.fromTerminal), nodeKey(w.toId, w.toTerminal));
   }
 
-  // Connect Comb Busbars across covered components
-  for (const comb of combBusbars) {
-    const covered = components
-      .filter(
-        (c) =>
-          c.railId === comb.railId &&
-          c.type !== 'BLANKING_PLATE' &&
-          c.positionMod + 0.1 >= comb.startMod &&
-          c.positionMod + c.modules - 0.1 <= comb.endMod + 0.5
-      )
-      .sort((a, b) => a.positionMod - b.positionMod);
-
-    let firstL1Node: string | null = null;
-    for (const c of covered) {
-      const terms = getTerminalsForComponent(c);
-      const targetTerm = terms.find((t) => t.side === comb.side && (t.role === 'L1' || t.label === 'L1'));
-      if (targetTerm) {
-        const nk = nodeKey(c.id, targetTerm.id);
-        if (!firstL1Node) firstL1Node = nk;
-        else connectNodes(firstL1Node, nk);
-      }
-    }
-
-    // Check Comb Busbar thermal withstand (IEC 61439-1 cl. 9.3)
-    const sumBreakerRatings = covered
-      .filter((c) => c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD')
-      .reduce((acc, c) => acc + c.ratingA, 0);
-
-    if (sumBreakerRatings > comb.ratingA) {
-      issues.push({
-        id: `comb-overload-${comb.id}`,
-        severity: 'critical',
-        category: 'SAFETY',
-        title: `Comb busbar ${comb.poles}: Comb Inc exceeded`,
-        description: `The sum of connected breaker ratings (${sumBreakerRatings}A) exceeds the comb's Inc (${comb.ratingA}A). Thermal withstand is not guaranteed (IEC 61439-1 cl. 9.3). Increase the comb's Inc or split the breakers across two combs.`,
-        clause: 'IEC 61439-1 cl. 9.3',
-      });
-    }
-  }
-
   // Internal pass-through connections inside closed switching/metering devices (power poles only)
   const passThroughDevice = (c: PanelComponent): boolean => {
     if (!c.isOn || c.tripped) return false;
@@ -258,12 +253,15 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     for (const t of terms) ensureNode(nodeKey(c.id, t.id));
     if (passThroughDevice(c)) {
       const powerRoles = new Set(['L1', 'L2', 'L3', 'N']);
-      const topPower = terms.filter((t) => t.side === 'top' && powerRoles.has(t.role));
-      const botPower = terms.filter((t) => t.side === 'bottom' && powerRoles.has(t.role));
-      for (const tp of topPower) {
-        const bp = botPower.find((b) => b.role === tp.role);
-        if (bp) {
-          connectNodes(nodeKey(c.id, tp.id), nodeKey(c.id, bp.id));
+      const byRole = new Map<string, TerminalDef[]>();
+      for (const t of terms) {
+        if (!powerRoles.has(t.role)) continue;
+        if (!byRole.has(t.role)) byRole.set(t.role, []);
+        byRole.get(t.role)!.push(t);
+      }
+      for (const group of byRole.values()) {
+        for (let i = 1; i < group.length; i++) {
+          connectNodes(nodeKey(c.id, group[0].id), nodeKey(c.id, group[i].id));
         }
       }
     }
@@ -295,34 +293,44 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     }
   }
 
-  // Seed PE Busbars as Earth Grounded & upstream Grid Origin L1/L2/L3 busbars (never seed downstream distribution L busbars fed by breakers/RCDs)
+  // Seed PE Busbars as Earth Grounded & upstream Grid Origin L1/L2/L3 + standalone DC12/DC5 busbars
   for (const bus of busbars) {
-    if (bus.kind === 'PE' && bus.terminalsCount > 0) {
+    if (bus.terminalsCount <= 0) continue;
+    if (bus.kind === 'PE') {
       addPotential(nodeKey(bus.id, 'pin-0'), 'PE');
     }
-    if (bus.kind === 'L' && bus.terminalsCount > 0) {
-      const isDownstreamDistributionBus =
-        bus.id.startsWith('bus-dist-') ||
-        wires.some((w) => {
-          if (w.toId === bus.id) {
-            return components.some((c) => c.id === w.fromId);
-          }
-          if (w.fromId === bus.id) {
-            const comp = components.find((c) => c.id === w.toId);
-            if (!comp) return false;
-            const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
-            return getTerminalsForComponent(comp).some(
-              (t) => t.id === w.toTerminal && t.side === outSide
-            );
-          }
-          return false;
-        });
-
-      if (!isDownstreamDistributionBus) {
-        if (bus.label === 'L1') addPotential(nodeKey(bus.id, 'pin-0'), 'L1');
-        if (bus.label === 'L2') addPotential(nodeKey(bus.id, 'pin-0'), 'L2');
-        if (bus.label === 'L3') addPotential(nodeKey(bus.id, 'pin-0'), 'L3');
+    const isFedByComponent = wires.some((w) => {
+      if (w.toId === bus.id) {
+        return components.some((c) => c.id === w.fromId);
       }
+      if (w.fromId === bus.id) {
+        const comp = components.find((c) => c.id === w.toId);
+        if (!comp) return false;
+        const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
+        return getTerminalsForComponent(comp).some(
+          (t) => t.id === w.toTerminal && t.side === outSide
+        );
+      }
+      return false;
+    });
+
+    if (bus.kind === 'L1' || bus.kind === 'L2' || bus.kind === 'L3' || bus.kind === 'L') {
+      const isDownstreamDistributionBus = bus.id.startsWith('bus-dist-') || isFedByComponent;
+      if (!isDownstreamDistributionBus) {
+        if (bus.kind === 'L1' || bus.label === 'L1') addPotential(nodeKey(bus.id, 'pin-0'), 'L1');
+        if (bus.kind === 'L2' || bus.label === 'L2') addPotential(nodeKey(bus.id, 'pin-0'), 'L2');
+        if (bus.kind === 'L3' || bus.label === 'L3') addPotential(nodeKey(bus.id, 'pin-0'), 'L3');
+      }
+    }
+
+    if (bus.kind === 'DC12_PLUS' && !isFedByComponent) {
+      addPotential(nodeKey(bus.id, 'pin-0'), 'DC12');
+    }
+    if (bus.kind === 'DC5_PLUS' && !isFedByComponent) {
+      addPotential(nodeKey(bus.id, 'pin-0'), 'DC5');
+    }
+    if (bus.kind === 'GND_DC' && !isFedByComponent) {
+      addPotential(nodeKey(bus.id, 'pin-0'), 'DC0');
     }
   }
 
@@ -526,7 +534,8 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
   const faultedNodes = new Set<string>();
   for (const [k, pots] of potentialMap.entries()) {
     const hasPhase = pots.has('L1') || pots.has('L2') || pots.has('L3');
-    if ((hasPhase && pots.has('N')) || (hasPhase && pots.has('PE')) || (pots.has('DC24') && pots.has('DC0'))) {
+    const hasDcPlus = pots.has('DC24') || pots.has('DC12') || pots.has('DC5');
+    if ((hasPhase && pots.has('N')) || (hasPhase && pots.has('PE')) || (hasDcPlus && pots.has('DC0'))) {
       faultedNodes.add(k);
     }
   }
@@ -587,6 +596,14 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
         voltageV = 24;
         energized = true;
         hasDc24 = true;
+      } else if (pots?.has('DC12')) {
+        potential = 'DC12';
+        voltageV = 12;
+        energized = true;
+      } else if (pots?.has('DC5')) {
+        potential = 'DC5';
+        voltageV = 5;
+        energized = true;
       } else if (pots?.has('SIGNAL_HIGH')) {
         potential = 'SIGNAL_HIGH';
         voltageV = 24;
@@ -764,9 +781,15 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
         p1?.has('L2') ||
         p1?.has('L3') ||
         p1?.has('DC24') ||
+        p1?.has('DC12') ||
+        p1?.has('DC5') ||
         p1?.has('SIGNAL_HIGH') ||
         p2?.has('L1') ||
+        p2?.has('L2') ||
+        p2?.has('L3') ||
         p2?.has('DC24') ||
+        p2?.has('DC12') ||
+        p2?.has('DC5') ||
         p2?.has('SIGNAL_HIGH')
     );
     energizedWireIds[w.id] = isEnergized;

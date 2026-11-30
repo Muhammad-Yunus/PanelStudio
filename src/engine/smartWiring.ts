@@ -25,6 +25,174 @@ export function getTerminalWireCount(
   return count;
 }
 
+export type CanonicalBusbarKind =
+  | 'N'
+  | 'PE'
+  | 'GND_DC'
+  | 'DC24_PLUS'
+  | 'DC12_PLUS'
+  | 'DC5_PLUS'
+  | 'L1'
+  | 'L2'
+  | 'L3';
+
+export interface BusbarKindSpec {
+  kind: CanonicalBusbarKind;
+  shortLabel: string;
+  label: string;
+  description: string;
+  color: BusbarBlock['color'];
+  holderHex: string;
+  wireType: WireType;
+  terminalRole: 'N' | 'PE' | 'DC_MINUS' | 'DC_PLUS' | 'L1' | 'L2' | 'L3';
+  voltageV: number;
+}
+
+export const BUSBAR_KIND_OPTIONS: BusbarKindSpec[] = [
+  {
+    kind: 'N',
+    shortLabel: 'N',
+    label: 'N',
+    description: 'Neutral Bar',
+    color: 'blue',
+    holderHex: '#1D4ED8',
+    wireType: 'N',
+    terminalRole: 'N',
+    voltageV: 0,
+  },
+  {
+    kind: 'PE',
+    shortLabel: 'PE',
+    label: 'PE',
+    description: 'Protective Earth',
+    color: 'green',
+    holderHex: '#15803D',
+    wireType: 'PE',
+    terminalRole: 'PE',
+    voltageV: 0,
+  },
+  {
+    kind: 'GND_DC',
+    shortLabel: 'GND DC',
+    label: 'GND DC',
+    description: 'DC Ground / 0V',
+    color: 'slate',
+    holderHex: '#334155',
+    wireType: 'DC0',
+    terminalRole: 'DC_MINUS',
+    voltageV: 0,
+  },
+  {
+    kind: 'DC24_PLUS',
+    shortLabel: '24V DC',
+    label: '24V DC',
+    description: '+24VDC Supply',
+    color: 'red',
+    holderHex: '#DC2626',
+    wireType: 'DC24',
+    terminalRole: 'DC_PLUS',
+    voltageV: 24,
+  },
+  {
+    kind: 'DC12_PLUS',
+    shortLabel: '12VDC',
+    label: '12VDC',
+    description: '+12VDC Supply',
+    color: 'orange',
+    holderHex: '#EA580C',
+    wireType: 'DC12',
+    terminalRole: 'DC_PLUS',
+    voltageV: 12,
+  },
+  {
+    kind: 'DC5_PLUS',
+    shortLabel: '5VDC',
+    label: '5VDC',
+    description: '+5VDC Logic Supply',
+    color: 'purple',
+    holderHex: '#7C3AED',
+    wireType: 'DC5',
+    terminalRole: 'DC_PLUS',
+    voltageV: 5,
+  },
+  {
+    kind: 'L1',
+    shortLabel: 'L1',
+    label: 'L1',
+    description: 'Phase L1 (230V)',
+    color: 'brown',
+    holderHex: '#8B5A2B',
+    wireType: 'L1',
+    terminalRole: 'L1',
+    voltageV: 230,
+  },
+  {
+    kind: 'L2',
+    shortLabel: 'L2',
+    label: 'L2',
+    description: 'Phase L2 (230V)',
+    color: 'slate',
+    holderHex: '#1E293B',
+    wireType: 'L2',
+    terminalRole: 'L2',
+    voltageV: 230,
+  },
+  {
+    kind: 'L3',
+    shortLabel: 'L3',
+    label: 'L3',
+    description: 'Phase L3 (230V)',
+    color: 'gray',
+    holderHex: '#475569',
+    wireType: 'L3',
+    terminalRole: 'L3',
+    voltageV: 230,
+  },
+];
+
+export function normalizeBusbarKind(
+  kind: BusbarBlock['kind'],
+  label?: string
+): CanonicalBusbarKind {
+  if (kind === 'DC24_MINUS' || kind === 'GND_DC') return 'GND_DC';
+  if (kind === 'L1' || kind === 'L2' || kind === 'L3') return kind;
+  if (kind === 'L') {
+    const upper = (label || '').trim().toUpperCase();
+    if (upper.startsWith('L2')) return 'L2';
+    if (upper.startsWith('L3')) return 'L3';
+    return 'L1';
+  }
+  if (
+    kind === 'N' ||
+    kind === 'PE' ||
+    kind === 'DC24_PLUS' ||
+    kind === 'DC12_PLUS' ||
+    kind === 'DC5_PLUS'
+  ) {
+    return kind;
+  }
+  return 'N';
+}
+
+export function getBusbarKindSpec(
+  kind: BusbarBlock['kind'],
+  label?: string
+): BusbarKindSpec {
+  const canonical = normalizeBusbarKind(kind, label);
+  return BUSBAR_KIND_OPTIONS.find((o) => o.kind === canonical) || BUSBAR_KIND_OPTIONS[0];
+}
+
+export function isPhaseBusbarKind(kind: BusbarBlock['kind']): boolean {
+  return kind === 'L' || kind === 'L1' || kind === 'L2' || kind === 'L3';
+}
+
+export function busbarMatchesSignalKind(
+  bus: Pick<BusbarBlock, 'kind' | 'label'>,
+  targetKind: BusbarBlock['kind']
+): boolean {
+  return normalizeBusbarKind(bus.kind, bus.label) === normalizeBusbarKind(targetKind, bus.label);
+}
+
 export function getSignalBusbarSpec(
   wireType: WireType,
   preferredLabel?: string
@@ -35,18 +203,22 @@ export function getSignalBusbarSpec(
     case 'PE':
       return { kind: 'PE', label: preferredLabel || 'PE', color: 'green' };
     case 'DC24':
-      return { kind: 'DC24_PLUS', label: preferredLabel || '+24V', color: 'red' };
+      return { kind: 'DC24_PLUS', label: preferredLabel || '24V DC', color: 'red' };
+    case 'DC12':
+      return { kind: 'DC12_PLUS', label: preferredLabel || '12VDC', color: 'orange' };
+    case 'DC5':
+      return { kind: 'DC5_PLUS', label: preferredLabel || '5VDC', color: 'purple' };
     case 'DC0':
-      return { kind: 'DC24_MINUS', label: preferredLabel || '0V', color: 'slate' };
+      return { kind: 'GND_DC', label: preferredLabel || 'GND DC', color: 'slate' };
     case 'L2':
-      return { kind: 'L', label: preferredLabel || 'L2', color: 'slate' };
+      return { kind: 'L2', label: preferredLabel || 'L2', color: 'slate' };
     case 'L3':
-      return { kind: 'L', label: preferredLabel || 'L3', color: 'slate' };
+      return { kind: 'L3', label: preferredLabel || 'L3', color: 'gray' };
     case 'SIGNAL':
-      return { kind: 'L', label: preferredLabel || 'COM', color: 'amber' };
+      return { kind: 'L1', label: preferredLabel || 'COM', color: 'amber' };
     case 'L1':
     default:
-      return { kind: 'L', label: preferredLabel || 'L1', color: 'amber' };
+      return { kind: 'L1', label: preferredLabel || 'L1', color: 'brown' };
   }
 }
 
@@ -131,9 +303,13 @@ function createDistributionBusbar(
   preferredLabel?: string
 ): BusbarBlock | null {
   const spec = getSignalBusbarSpec(wireType, preferredLabel);
-  const sameKindCount = project.busbars.filter((b) => b.kind === spec.kind).length;
+  const canonical = normalizeBusbarKind(spec.kind, spec.label);
+  const sameKindCount = project.busbars.filter(
+    (b) => normalizeBusbarKind(b.kind, b.label) === canonical
+  ).length;
   const label =
-    spec.kind === 'L' && project.busbars.some((b) => b.kind === 'L' && b.label === spec.label)
+    isPhaseBusbarKind(spec.kind) &&
+    project.busbars.some((b) => isPhaseBusbarKind(b.kind) && b.label === spec.label)
       ? `${spec.label}-${sameKindCount + 1}`
       : spec.label;
 
@@ -166,26 +342,32 @@ function findMatchingExistingBusbar(
   originTerminalId?: string
 ): BusbarBlock | null {
   const spec = getSignalBusbarSpec(wireType);
+  const canonicalSpec = normalizeBusbarKind(spec.kind, spec.label);
 
   // 1. Busbar already connected directly to this exact origin port
   if (originEntityId && originTerminalId) {
     const direct = project.busbars.find(
       (b) =>
-        b.kind === spec.kind &&
+        normalizeBusbarKind(b.kind, b.label) === canonicalSpec &&
         busbarFeedsOrBelongsToOrigin(project, b, originEntityId, originTerminalId)
     );
     if (direct) return direct;
   }
 
-  // 2. For global shared busbars (N, PE, +24V, 0V), reuse matching block that still has room
-  if (spec.kind !== 'L') {
-    const shared = project.busbars.find((b) => b.kind === spec.kind);
+  // 2. For shared busbars (N, PE, 24V DC, 12VDC, 5VDC, GND DC), reuse matching block that still has room
+  if (!isPhaseBusbarKind(spec.kind)) {
+    const shared = project.busbars.find(
+      (b) => normalizeBusbarKind(b.kind, b.label) === canonicalSpec
+    );
     if (shared) return shared;
   }
 
   // 3. For phase/signal busbars, only reuse an unused empty matching block so separate breaker groups never short together
   const emptyMatching = project.busbars.find(
-    (b) => b.kind === spec.kind && b.label.startsWith(spec.label) && isBusbarCompletelyEmpty(project, b)
+    (b) =>
+      normalizeBusbarKind(b.kind, b.label) === canonicalSpec &&
+      b.label.startsWith(spec.label) &&
+      isBusbarCompletelyEmpty(project, b)
   );
   if (emptyMatching) return emptyMatching;
 
@@ -331,6 +513,83 @@ export function connectWireRespectingBranchLimit(
           toId = nextBus.id;
           toTerminal = allocateBusbarPin(project, nextBus, true, MAX_WIRES_PER_PORT) || 'pin-1';
         }
+      }
+    }
+  }
+
+  // If either component endpoint is already feeding a matching signal distribution busbar on that exact port,
+  // route new branches straight through that busbar instead of adding extra parallel conductors onto the origin terminal
+  if (!fromBus && !toBus) {
+    const spec = getSignalBusbarSpec(wireType);
+    const findAttachedDistBus = (entityId: string, termId: string): BusbarBlock | null => {
+      for (const w of project.wires) {
+        if (w.wireType !== wireType) continue;
+        const otherId =
+          w.fromId === entityId && w.fromTerminal === termId
+            ? w.toId
+            : w.toId === entityId && w.toTerminal === termId
+            ? w.fromId
+            : null;
+        if (!otherId) continue;
+        const canonicalSpec = normalizeBusbarKind(spec.kind, spec.label);
+        const bus = project.busbars.find(
+          (b) =>
+            b.id === otherId &&
+            normalizeBusbarKind(b.kind, b.label) === canonicalSpec &&
+            (!isPhaseBusbarKind(b.kind) ||
+              b.id.startsWith('bus-dist-') ||
+              b.label.startsWith(spec.label))
+        );
+        if (bus) return bus;
+      }
+      return null;
+    };
+
+    const fromAttachedBus = findAttachedDistBus(fromId, fromTerminal);
+    if (fromAttachedBus) {
+      const pin = allocateBusbarPin(project, fromAttachedBus, true, MAX_WIRES_PER_PORT);
+      if (pin) {
+        const created: WireConnection = {
+          id: makeWireId(),
+          fromId: fromAttachedBus.id,
+          fromTerminal: pin,
+          toId,
+          toTerminal,
+          wireType,
+          crossSectionMm2,
+          label,
+        };
+        project.wires.push(created);
+        return {
+          wiresAdded: [created],
+          reboundViaBusbar: fromAttachedBus,
+          tapStrategy: 'busbar-pin',
+          note: `Routed branch via ${fromAttachedBus.label} busbar (${pin}) to keep feeder terminal clean.`,
+        };
+      }
+    }
+
+    const toAttachedBus = findAttachedDistBus(toId, toTerminal);
+    if (toAttachedBus) {
+      const pin = allocateBusbarPin(project, toAttachedBus, true, MAX_WIRES_PER_PORT);
+      if (pin) {
+        const created: WireConnection = {
+          id: makeWireId(),
+          fromId,
+          fromTerminal,
+          toId: toAttachedBus.id,
+          toTerminal: pin,
+          wireType,
+          crossSectionMm2,
+          label,
+        };
+        project.wires.push(created);
+        return {
+          wiresAdded: [created],
+          reboundViaBusbar: toAttachedBus,
+          tapStrategy: 'busbar-pin',
+          note: `Routed branch via ${toAttachedBus.label} busbar (${pin}) to keep feeder terminal clean.`,
+        };
       }
     }
   }

@@ -16,6 +16,11 @@ import {
   type CanvasSelection,
 } from '../engine/antiOverlap.ts';
 import { findOptimalPanelDimensions } from '../engine/autoRelayout.ts';
+import {
+  BUSBAR_KIND_OPTIONS,
+  getBusbarKindSpec,
+  normalizeBusbarKind,
+} from '../engine/smartWiring.ts';
 import type {
   BrandId,
   BusbarBlock,
@@ -245,7 +250,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   <option value="N">Neutral N (Blue)</option>
                   <option value="PE">Protective Earth PE (Green)</option>
                   <option value="DC24">+24VDC Supply (Red)</option>
-                  <option value="DC0">0VDC Return (Slate)</option>
+                  <option value="DC12">+12VDC Supply (Orange)</option>
+                  <option value="DC5">+5VDC Logic (Purple)</option>
+                  <option value="DC0">GND DC / 0V Return (Slate)</option>
                   <option value="SIGNAL">PLC Signal I/O (Amber)</option>
                 </select>
               </label>
@@ -260,7 +267,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   }
                   className={`w-full font-mono-tabular ${inputCls}`}
                 >
-                  {[0.75, 1.5, 2.5, 4, 6, 10, 16].map((mm) => (
+                  {[0.75, 1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95].map((mm) => (
                     <option key={mm} value={mm}>
                       {mm} mm²
                     </option>
@@ -287,15 +294,24 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           : selectedBusbar.kind === 'PE'
           ? 'vertical'
           : 'horizontal';
+        const activeKind = normalizeBusbarKind(selectedBusbar.kind, selectedBusbar.label);
+        const activeSpec = getBusbarKindSpec(selectedBusbar.kind, selectedBusbar.label);
+
         return (
           <>
             <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
-              <div>
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  {selectedBusbar.label} Brass Busbar
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-                  {selectedBusbar.terminalsCount} screw terminals · {curOri}
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-3 h-6 rounded-sm shrink-0 border border-slate-900/20"
+                  style={{ backgroundColor: activeSpec.holderHex }}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {selectedBusbar.label} Distribution Busbar
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                    {activeSpec.description} · {selectedBusbar.terminalsCount} pins · {curOri}
+                  </div>
                 </div>
               </div>
               <button
@@ -307,6 +323,54 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </button>
             </div>
             <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+              <div>
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1.5">
+                  Busbar Type / Signal
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {BUSBAR_KIND_OPTIONS.map((opt) => {
+                    const isSelectedKind = activeKind === opt.kind;
+                    return (
+                      <button
+                        key={opt.kind}
+                        type="button"
+                        onClick={() =>
+                          onUpdateBusbar(selectedBusbar.id, {
+                            kind: opt.kind,
+                            label: opt.label,
+                            color: opt.color,
+                          })
+                        }
+                        title={opt.description}
+                        className={`px-2 py-1.5 rounded-md text-[11px] font-semibold flex items-center gap-1.5 border transition-colors ${
+                          isSelectedKind
+                            ? 'bg-[#E6EDFF] border-indigo-400 text-indigo-900 dark:bg-[#1D2D4D] dark:border-blue-500 dark:text-white shadow-2xs'
+                            : 'bg-white border-[#D4DFED] text-slate-700 hover:bg-[#EDF2FA] dark:bg-[#151F32] dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: opt.holderHex }}
+                        />
+                        <span className="truncate font-mono-tabular">{opt.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="block">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                  Busbar Label
+                </span>
+                <input
+                  type="text"
+                  value={selectedBusbar.label}
+                  onChange={(e) => onUpdateBusbar(selectedBusbar.id, { label: e.target.value })}
+                  className={`w-full ${inputCls}`}
+                />
+              </label>
+
               <div>
                 <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
                   Orientation
@@ -326,6 +390,42 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   ))}
                 </div>
               </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  <span>Terminals (Pins)</span>
+                  <span className="font-mono-tabular text-indigo-600 dark:text-blue-400">
+                    {selectedBusbar.terminalsCount} pins
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedBusbar.terminalsCount <= 4}
+                    onClick={() =>
+                      onUpdateBusbar(selectedBusbar.id, {
+                        terminalsCount: Math.max(4, selectedBusbar.terminalsCount - 2),
+                      })
+                    }
+                    className="flex-1 py-1 rounded bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-[#EDF2FA] dark:hover:bg-slate-800"
+                  >
+                    − 2
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedBusbar.terminalsCount >= 18}
+                    onClick={() =>
+                      onUpdateBusbar(selectedBusbar.id, {
+                        terminalsCount: Math.min(18, selectedBusbar.terminalsCount + 2),
+                      })
+                    }
+                    className="flex-1 py-1 rounded bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 hover:bg-[#EDF2FA] dark:hover:bg-slate-800"
+                  >
+                    + 2
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center justify-between text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400">
                 <span>Position: ({Math.round(selectedBusbar.x)}, {Math.round(selectedBusbar.y)})</span>
                 <span>{dimsMm.widthMm}×{dimsMm.heightMm}mm</span>
@@ -741,7 +841,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     }
                     className={`col-span-2 font-mono-tabular ${inputCls}`}
                   >
-                    {[1, 2, 5, 6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100].map((amp) => (
+                    {[1, 2, 5, 6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 320, 400].map((amp) => (
                       <option key={amp} value={amp}>
                         {amp}A
                       </option>
@@ -783,7 +883,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     }
                     className={`col-span-2 font-mono-tabular ${inputCls}`}
                   >
-                    {[6, 10, 15, 25, 40].map((ka) => (
+                    {[6, 10, 15, 25, 40, 50, 65].map((ka) => (
                       <option key={ka} value={ka}>
                         {ka} kA
                       </option>
@@ -830,7 +930,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               selectedComponent.type !== 'METER' &&
               selectedComponent.type !== 'MODBUS_GATEWAY' &&
               selectedComponent.type !== 'ETH_SWITCH' &&
-              selectedComponent.type !== 'CONTACTOR' ? (
+              selectedComponent.type !== 'CONTACTOR' &&
+              selectedComponent.poles !== '3P' &&
+              selectedComponent.poles !== '4P' ? (
                 <>
                   <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
                     {(['1P', '2P'] as const).map((p) => (
@@ -1013,7 +1115,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     }
                     className={`w-full font-mono-tabular ${inputCls}`}
                   >
-                    {[0.75, 1.5, 2.5, 4, 6, 10, 16].map((mm) => (
+                    {[0.75, 1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120].map((mm) => (
                       <option key={mm} value={mm}>
                         {mm} mm²
                       </option>

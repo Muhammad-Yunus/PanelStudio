@@ -31,6 +31,7 @@ function ensureProjectDimensions<T extends Record<string, unknown>>(row: T): T {
   });
   return {
     ...row,
+    combBusbars: [],
     settings: {
       ...(projLike.settings || {}),
       panelWidthMm: dims.widthMm,
@@ -100,7 +101,7 @@ const projectPayloadSchema = z.object({
   rails: z.array(z.record(z.string(), z.unknown())),
   components: z.array(z.record(z.string(), z.unknown())),
   busbars: z.array(z.record(z.string(), z.unknown())),
-  combBusbars: z.array(z.record(z.string(), z.unknown())),
+  combBusbars: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   ducts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   wires: z.array(z.record(z.string(), z.unknown())),
   plcProgram: z.array(z.record(z.string(), z.unknown())).optional().default([]),
@@ -740,7 +741,7 @@ Supported actions (each object in "actions" must match one of these exact schema
 3. { "type": "remove_components", "componentIds"?: string[], "matchNameOrType"?: string }
 4. { "type": "update_component", "componentId": string, "patch": { "name"?: string, "ratingA"?: number, "curve"?: "B"|"C"|"D", "zone"?: string, "railIndex"?: number, "positionMod"?: number, "loadKw"?: number, "cableCrossSectionMm2"?: number, "isOn"?: boolean } }
 5. { "type": "rebuild_ducting", "mode": "perimeter-and-interrail" | "horizontal-only" | "custom", "customDucts"?: [{ "label": string, "orientation": "horizontal"|"vertical", "x": number, "y": number, "lengthPx": number }] }
-6. { "type": "reroute_wires", "rebuildCombBusbars"?: boolean, "rebuildDuctingFirst"?: boolean }
+6. { "type": "reroute_wires", "rebuildDuctingFirst"?: boolean }
 7. { "type": "relayout_panel", "resizeToFit"?: boolean, "optimizeSize"?: boolean, "targetWidthMm"?: number, "targetHeightMm"?: number, "groupSimilar"?: boolean, "rerouteWires"?: boolean }
 8. { "type": "optimize_panel_size", "preferVertical"?: boolean, "keepSpareCapacityPct"?: number (0..40), "groupSimilar"?: boolean, "rerouteWires"?: boolean }
 
@@ -769,12 +770,12 @@ Strict Active Enclosure Boundary & Anti-Overlap Rules:
 - ALWAYS check "panelDimensionsMm", "activeBoundsPx", and each rail's "freeRanges" and "occupiedSlots" before choosing "railIndex" and "positionMod". NEVER place or move a component so [positionMod, positionMod + modules] overlaps any existing occupiedSlot or exceeds modulesCapacity or active bounds.
 - If existing rails inside the current "panelWidthMm × panelHeightMm" lack enough free modules or vertical room for a new rail, emit "resize_panel" (or "optimize_panel_size") BEFORE adding components.
 - Horizontal 3.5cm ducts (height 42px) and vertical 3.5cm ducts (width 42px) must fit strictly within activeBoundsPx and NEVER overlap DIN components or busbars.
-- Busbars (PE, N, +24V, 0V, and distribution L1/L2/L3) should default to vertical orientation along the far-left column (before the left vertical duct) and NEVER overlap ducts, rails, or other busbars.
-- MAX 2 WIRES PER PORT & BUSBAR BRANCHING: Never stack >2 wires on a single terminal port (e.g., an MCB/RCD phase output). When >2 branches share a signal (L1/L2/L3/N/PE/+24V/0V/COM), automatically reuse an existing matching signal busbar, create a new signal-matched busbar inside the left busbar zone, or tap a spare downstream pin that still has <2 wires.
+- Busbars support 9 selectable signal types: N, PE, GND DC, 24V DC, 12VDC, 5VDC, L1, L2, L3, and should default to vertical orientation along the far-left column (before the left vertical duct) and NEVER overlap ducts, rails, or other busbars.
+- MAX 2 WIRES PER PORT & BUSBAR BRANCHING: Never stack >2 wires on a single terminal port (e.g., an MCB/RCD phase output). When >2 branches share a signal (L1/L2/L3/N/PE/+24V/+12V/+5V/0V/COM), automatically reuse an existing matching signal busbar, create a new signal-matched busbar inside the left busbar zone, or tap a spare downstream pin that still has <2 wires.
 
 Output Rules:
 - ALWAYS respond with valid JSON only (no markdown outside JSON).
-- Use exact catalogId values from the catalog list above (e.g. "cat-mcb-schneider", "cat-meter-iem2050", "cat-meter-iem3255", "cat-contactor-chint-nch8", "cat-psu-meanwell-ndr240", "cat-plc-mitsubishi-fx5u-32mr", "cat-plc-mitsubishi-fx5u-64mr", "cat-moxa-mb3170", "cat-moxa-eds305").
+- Use exact catalogId values from the catalog list above (e.g. "cat-mcb-schneider", "cat-mcb-schneider-nsx250n", "cat-busbar-terminal", "cat-meter-iem2050", "cat-meter-iem3255", "cat-contactor-chint-nch8", "cat-psu-meanwell-ndr240", "cat-plc-mitsubishi-fx5u-32mr", "cat-plc-mitsubishi-fx5u-64mr", "cat-moxa-mb3170", "cat-moxa-eds305").
 - For slim 1-module Meter 1P banks, set "modules": 1 on "cat-meter-iem2050".
 - When the user asks to reroute wires, rearrange ducting, regroup components, optimize/shrink/resize the enclosure, or add components with routing, include the appropriate actions ("optimize_panel_size", "relayout_panel", "resize_panel", "rebuild_ducting", "reroute_wires").
 - If the user only asks an engineering question without requesting changes, return "actions": [].`;

@@ -542,10 +542,10 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                     />
                     <div>
                       <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                        Auto Wiring & Comb Busbars
+                        Auto Wiring &amp; Busbar Branching
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Automatically builds L/N/PE/+24V/0V & PLC signal wires routed inside 3.5cm ducts.
+                        Automatically builds L1/L2/L3/N/PE/+24V/0V &amp; PLC signal wires via busbars inside 3.5cm ducts.
                       </div>
                     </div>
                   </label>

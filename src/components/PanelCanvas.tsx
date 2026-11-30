@@ -12,11 +12,11 @@ import {
   type SelectionDragSnapshot,
 } from '../engine/antiOverlap.ts';
 import { getTerminalLocalCoords, getTerminalsForComponent } from '../engine/electricalSolver.ts';
+import { getBusbarKindSpec } from '../engine/smartWiring.ts';
 import type {
   BusbarBlock,
   CableDuct,
   CatalogItem,
-  CombBusbar,
   DinRail,
   PanelProject,
   SimulationResult,
@@ -83,6 +83,8 @@ const WIRE_COLORS: Record<WireType, string> = {
   N: '#3B82F6',
   PE: '#22C55E',
   DC24: '#EF4444',
+  DC12: '#EA580C',
+  DC5: '#7C3AED',
   DC0: '#334155',
   SIGNAL: '#F59E0B',
 };
@@ -1317,7 +1319,10 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     if (activeTool === 'pan' || spacePressed || e.button === 1) {
       return;
     }
-    if (pendingPlaceCatalogItem?.type === 'WIRING_DUCT') {
+    if (
+      pendingPlaceCatalogItem?.type === 'WIRING_DUCT' ||
+      pendingPlaceCatalogItem?.type === 'BUSBAR'
+    ) {
       const pt = clientToSvgCoords(e.clientX, e.clientY);
       onPlaceCatalogItem(pendingPlaceCatalogItem, project.rails[0]?.id || 'rail-1', 0, pt);
       return;
@@ -1491,7 +1496,11 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       }
     }
 
-    if (pendingPlaceCatalogItem && pendingPlaceCatalogItem.type !== 'WIRING_DUCT') {
+    if (
+      pendingPlaceCatalogItem &&
+      pendingPlaceCatalogItem.type !== 'WIRING_DUCT' &&
+      pendingPlaceCatalogItem.type !== 'BUSBAR'
+    ) {
       const nearestRail = project.rails.reduce((prev, curr) =>
         Math.abs(curr.y - pt.y) < Math.abs(prev.y - pt.y) ? curr : prev
       );
@@ -1541,6 +1550,8 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   const inferWireType = (roleA: string, roleB: string): WireType => {
     const pair = `${roleA}|${roleB}`;
     if (pair.includes('PE')) return 'PE';
+    if (pair.includes('DC12')) return 'DC12';
+    if (pair.includes('DC5')) return 'DC5';
     if (pair.includes('DC_PLUS') || pair.includes('DC24')) return 'DC24';
     if (pair.includes('DC_MINUS') || pair.includes('DC0') || pair.includes('COIL_A2')) return 'DC0';
     if (pair.includes('DI') || pair.includes('DO') || pair.includes('SIGNAL') || pair.includes('COIL_A1')) return 'SIGNAL';
@@ -1578,7 +1589,14 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       toId: entityId,
       toTerminal: terminalId,
       wireType,
-      crossSectionMm2: wireType === 'SIGNAL' || wireType === 'DC24' || wireType === 'DC0' ? 1.5 : 2.5,
+      crossSectionMm2:
+        wireType === 'SIGNAL' ||
+        wireType === 'DC24' ||
+        wireType === 'DC12' ||
+        wireType === 'DC5' ||
+        wireType === 'DC0'
+          ? 1.5
+          : 2.5,
     });
     setWireStart(null);
     setCursorSvgPos(null);
@@ -1596,7 +1614,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       const rawMod = Math.floor(((pt.x - railX) / MOD_WIDTH) * 2) / 2;
       const clamped = Math.max(0, Math.min(rail.modulesCapacity - item.defaultModules, rawMod));
       const freeSlot =
-        item.type === 'WIRING_DUCT'
+        item.type === 'WIRING_DUCT' || item.type === 'BUSBAR'
           ? clamped
           : findNearestFreeSlotOnRail(project, rail.id, item.defaultModules, clamped) ?? clamped;
       onPlaceCatalogItem(item, rail.id, freeSlot, pt);
@@ -1612,7 +1630,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     try {
       const item = JSON.parse(raw) as CatalogItem;
       const pt = clientToSvgCoords(e.clientX, e.clientY);
-      if (item.type === 'WIRING_DUCT') {
+      if (item.type === 'WIRING_DUCT' || item.type === 'BUSBAR') {
         onPlaceCatalogItem(item, project.rails[0]?.id || '', 0, pt);
         return;
       }
@@ -1694,7 +1712,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           )}
           {pendingPlaceCatalogItem && (
             <span className="text-xs text-emerald-800 bg-[#E4F6EC] border border-emerald-300 dark:text-emerald-400 dark:bg-emerald-950/60 dark:border-emerald-500/30 px-2.5 py-0.5 rounded whitespace-nowrap">
-              {pendingPlaceCatalogItem.type === 'WIRING_DUCT'
+              {pendingPlaceCatalogItem.type === 'WIRING_DUCT' || pendingPlaceCatalogItem.type === 'BUSBAR'
                 ? `Click anywhere on panel backplate to place ${pendingPlaceCatalogItem.name}`
                 : `Click a DIN rail slot to place ${pendingPlaceCatalogItem.name}`}
             </span>
@@ -2607,42 +2625,6 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               );
             })}
 
-            {/* ================= COMB BUSBARS ================= */}
-            {project.combBusbars.map((comb: CombBusbar) => {
-              const rail = project.rails.find((r) => r.id === comb.railId);
-              if (!rail) return null;
-              const railX = rail.x ?? RAIL_LEFT_X;
-              const x = railX + comb.startMod * MOD_WIDTH + 10;
-              const width = Math.max(MOD_WIDTH, (comb.endMod - comb.startMod + 0.65) * MOD_WIDTH);
-              const y = comb.side === 'top' ? rail.y - DEVICE_HEIGHT / 2 - 20 : rail.y + DEVICE_HEIGHT / 2 + 8;
-              return (
-                <g key={comb.id}>
-                  <rect
-                    x={x}
-                    y={y}
-                    width={width}
-                    height={14}
-                    rx={2}
-                    fill="#94A3B8"
-                    stroke="#475569"
-                    strokeWidth={0.9}
-                  />
-                  <rect x={x + 2} y={y + 2} width={width - 4} height={4} fill="#E2E8F0" opacity={0.7} />
-                  <text
-                    x={x + width / 2}
-                    y={y + 10.5}
-                    textAnchor="middle"
-                    fontSize="8.5"
-                    fontWeight="700"
-                    fill="#0F172A"
-                    className="font-mono-tabular"
-                  >
-                    {comb.ratingA}A
-                  </text>
-                </g>
-              );
-            })}
-
             {/* ================= WIRES (ROUTED THROUGH 3.5CM DUCTING & TERMINAL SLOTS) ================= */}
             {project.wires.map((wire, idx) => {
               const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
@@ -2829,11 +2811,12 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               );
             })}
 
-            {/* ================= MOVABLE N / PE / 24V BUSBAR BLOCKS ================= */}
+            {/* ================= MOVABLE DISTRIBUTION BUSBAR BLOCKS ================= */}
             {project.busbars.map((bus: BusbarBlock) => {
               const isVertical = bus.orientation ? bus.orientation === 'vertical' : bus.kind === 'PE';
               const w = isVertical ? 22 : bus.terminalsCount * 18 + 10;
               const h = isVertical ? bus.terminalsCount * 18 + 10 : 22;
+              const busSpec = getBusbarKindSpec(bus.kind, bus.label);
               const holderColor =
                 bus.color === 'green'
                   ? '#15803D'
@@ -2841,10 +2824,21 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                   ? '#1D4ED8'
                   : bus.color === 'red'
                   ? '#DC2626'
+                  : bus.color === 'orange'
+                  ? '#EA580C'
+                  : bus.color === 'purple'
+                  ? '#7C3AED'
+                  : bus.color === 'brown'
+                  ? '#8B5A2B'
+                  : bus.color === 'gray'
+                  ? '#475569'
                   : bus.color === 'amber'
                   ? '#A16207'
-                  : '#334155';
+                  : bus.color === 'slate'
+                  ? '#334155'
+                  : busSpec.holderHex;
               const isSelected = selectedBusbarId === bus.id || multiBusSet.has(bus.id);
+              const badgeText = bus.label || busSpec.label;
 
               return (
                 <g
@@ -2902,20 +2896,20 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                   <rect
                     x={isVertical ? 1 : 0}
                     y={isVertical ? -22 : h + 6}
-                    width={Math.max(22, bus.label.length * 8 + 8)}
+                    width={Math.max(22, badgeText.length * 7.2 + 8)}
                     height={16}
                     rx={2.5}
-                    fill="#334155"
+                    fill={holderColor}
                   />
                   <text
-                    x={isVertical ? 12 : Math.max(22, bus.label.length * 8 + 8) / 2}
+                    x={isVertical ? 12 : Math.max(22, badgeText.length * 7.2 + 8) / 2}
                     y={isVertical ? -11 : h + 17}
                     textAnchor="middle"
-                    fontSize="9.5"
+                    fontSize="9"
                     fontWeight="700"
                     fill="#F8FAFC"
                   >
-                    {bus.label}
+                    {badgeText}
                   </text>
 
                   {Array.from({ length: bus.terminalsCount }).map((_, idx) => {
@@ -2927,15 +2921,11 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     const start =
                       wireStart?.entityId === bus.id && wireStart?.terminalId === pinId;
                     const role =
-                      bus.kind === 'PE'
-                        ? 'PE'
-                        : bus.kind === 'N'
-                        ? 'N'
-                        : bus.kind === 'DC24_PLUS'
-                        ? 'DC_PLUS'
-                        : bus.kind === 'DC24_MINUS'
-                        ? 'DC_MINUS'
-                        : 'L1';
+                      busSpec.kind === 'DC12_PLUS'
+                        ? 'DC12'
+                        : busSpec.kind === 'DC5_PLUS'
+                        ? 'DC5'
+                        : busSpec.terminalRole;
 
                     return (
                       <g

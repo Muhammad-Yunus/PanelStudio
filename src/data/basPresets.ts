@@ -59,8 +59,8 @@ function buildBasHighscopePreset(): PanelProject {
       plcAddress: `MB-${i + 1}`,
     });
 
-    pushWire(phaseBusId, `pin-${Math.floor(i / 3) % 18}`, id, 'top-0', phaseType, 2.5);
-    pushWire('bus-bas-n', `pin-${i % 38}`, id, 'top-1', 'N', 2.5);
+    pushWire(phaseBusId, `pin-${Math.floor(i / 3) % 18}`, id, 'bot-lin', phaseType, 2.5);
+    pushWire('bus-bas-n', `pin-${i % 38}`, id, 'top-n1', 'N', 2.5);
   }
 
   // Rail 2 Left: 13 x Contactor 1P CHINT NCH8 (Lighting & BAS Load Control)
@@ -99,7 +99,7 @@ function buildBasHighscopePreset(): PanelProject {
       plcAddress: `Y${i % 7}`,
     });
 
-    pushWire(meterId, 'bot-0', id, 'top-0', phaseType, 1.5);
+    pushWire(meterId, 'bot-lout', id, 'top-0', phaseType, 1.5);
     pushWire(id, 'bot-1', 'bus-bas-n', `pin-${(26 + i) % 38}`, 'N', 1.5);
   }
 
@@ -140,8 +140,8 @@ function buildBasHighscopePreset(): PanelProject {
       plcAddress: `MB-${idx + 1}`,
     });
 
-    pushWire(phaseBusId, `pin-${10 + (i % 8)}`, id, 'top-0', phaseType, 2.5);
-    pushWire('bus-bas-n', `pin-${(30 + i) % 38}`, id, 'top-1', 'N', 2.5);
+    pushWire(phaseBusId, `pin-${10 + (i % 8)}`, id, 'bot-lin', phaseType, 2.5);
+    pushWire('bus-bas-n', `pin-${(30 + i) % 38}`, id, 'top-n1', 'N', 2.5);
   }
 
   // Rail 3: MCB 1P + PSU 24V NDR-240 + ETH SWITCH 5P + MODBUS GATEWAY + PLC FX5U-64MR-ES
@@ -316,9 +316,9 @@ function buildBasHighscopePreset(): PanelProject {
   }
 
   // RS-485 Modbus Daisy-Chain from Meter 1P bank into MOXA MB3170
-  pushWire('bas-m1-1', 'bot-1', 'bas-gw', 'bot-0', 'SIGNAL', 0.75);
-  pushWire('bas-m1-14', 'bot-1', 'bas-gw', 'bot-0', 'SIGNAL', 0.75);
-  pushWire('bas-m1-27', 'bot-1', 'bas-gw', 'bot-1', 'SIGNAL', 0.75);
+  pushWire('bas-m1-1', 'bot-a', 'bas-gw', 'bot-0', 'SIGNAL', 0.75);
+  pushWire('bas-m1-14', 'bot-a', 'bas-gw', 'bot-0', 'SIGNAL', 0.75);
+  pushWire('bas-m1-27', 'bot-b', 'bas-gw', 'bot-1', 'SIGNAL', 0.75);
 
   return {
     id: 'preset-bas-highscope',
@@ -805,12 +805,12 @@ function buildPanelUtamaPreset(): PanelProject {
     { id: 'uw-4', fromId: 'bus-ut-l1', fromTerminal: 'pin-14', toId: 'ut-mcb-ctrl', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 2.5 },
 
     // Rail 1 MCBs -> Rail 2 Meter 1P x 3 + Neutral
-    { id: 'uw-5', fromId: 'ut-mcb-l1', fromTerminal: 'bot-0', toId: 'ut-mtr-l1', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 4 },
-    { id: 'uw-6', fromId: 'ut-mcb-l2', fromTerminal: 'bot-0', toId: 'ut-mtr-l2', toTerminal: 'top-0', wireType: 'L2', crossSectionMm2: 4 },
-    { id: 'uw-7', fromId: 'ut-mcb-l3', fromTerminal: 'bot-0', toId: 'ut-mtr-l3', toTerminal: 'top-0', wireType: 'L3', crossSectionMm2: 4 },
-    { id: 'uw-8', fromId: 'bus-ut-n', fromTerminal: 'pin-4', toId: 'ut-mtr-l1', toTerminal: 'top-1', wireType: 'N', crossSectionMm2: 2.5 },
-    { id: 'uw-9', fromId: 'bus-ut-n', fromTerminal: 'pin-5', toId: 'ut-mtr-l2', toTerminal: 'top-1', wireType: 'N', crossSectionMm2: 2.5 },
-    { id: 'uw-10', fromId: 'bus-ut-n', fromTerminal: 'pin-6', toId: 'ut-mtr-l3', toTerminal: 'top-1', wireType: 'N', crossSectionMm2: 2.5 },
+    { id: 'uw-5', fromId: 'ut-mcb-l1', fromTerminal: 'bot-0', toId: 'ut-mtr-l1', toTerminal: 'bot-lin', wireType: 'L1', crossSectionMm2: 4 },
+    { id: 'uw-6', fromId: 'ut-mcb-l2', fromTerminal: 'bot-0', toId: 'ut-mtr-l2', toTerminal: 'bot-lin', wireType: 'L2', crossSectionMm2: 4 },
+    { id: 'uw-7', fromId: 'ut-mcb-l3', fromTerminal: 'bot-0', toId: 'ut-mtr-l3', toTerminal: 'bot-lin', wireType: 'L3', crossSectionMm2: 4 },
+    { id: 'uw-8', fromId: 'bus-ut-n', fromTerminal: 'pin-4', toId: 'ut-mtr-l1', toTerminal: 'top-n1', wireType: 'N', crossSectionMm2: 2.5 },
+    { id: 'uw-9', fromId: 'bus-ut-n', fromTerminal: 'pin-5', toId: 'ut-mtr-l2', toTerminal: 'top-n1', wireType: 'N', crossSectionMm2: 2.5 },
+    { id: 'uw-10', fromId: 'bus-ut-n', fromTerminal: 'pin-6', toId: 'ut-mtr-l3', toTerminal: 'top-n1', wireType: 'N', crossSectionMm2: 2.5 },
 
     // Left vertical L1/L2/L3/N busbars -> Rail 2 Meter 3P (iEM3255)
     { id: 'uw-11', fromId: 'bus-ut-l1', fromTerminal: 'pin-5', toId: 'ut-mtr-3p', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 6 },
@@ -819,9 +819,9 @@ function buildPanelUtamaPreset(): PanelProject {
     { id: 'uw-14', fromId: 'bus-ut-n', fromTerminal: 'pin-7', toId: 'ut-mtr-3p', toTerminal: 'top-3', wireType: 'N', crossSectionMm2: 4 },
 
     // Meter 1P x 3 -> Rail 3 Contactor 1P x 3 + Coil Return to N
-    { id: 'uw-15', fromId: 'ut-mtr-l1', fromTerminal: 'bot-0', toId: 'ut-k1', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 2.5 },
-    { id: 'uw-16', fromId: 'ut-mtr-l2', fromTerminal: 'bot-0', toId: 'ut-k2', toTerminal: 'top-0', wireType: 'L2', crossSectionMm2: 2.5 },
-    { id: 'uw-17', fromId: 'ut-mtr-l3', fromTerminal: 'bot-0', toId: 'ut-k3', toTerminal: 'top-0', wireType: 'L3', crossSectionMm2: 2.5 },
+    { id: 'uw-15', fromId: 'ut-mtr-l1', fromTerminal: 'bot-lout', toId: 'ut-k1', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 2.5 },
+    { id: 'uw-16', fromId: 'ut-mtr-l2', fromTerminal: 'bot-lout', toId: 'ut-k2', toTerminal: 'top-0', wireType: 'L2', crossSectionMm2: 2.5 },
+    { id: 'uw-17', fromId: 'ut-mtr-l3', fromTerminal: 'bot-lout', toId: 'ut-k3', toTerminal: 'top-0', wireType: 'L3', crossSectionMm2: 2.5 },
     { id: 'uw-18', fromId: 'ut-k1', fromTerminal: 'bot-1', toId: 'bus-ut-n', toTerminal: 'pin-11', wireType: 'N', crossSectionMm2: 1.5 },
     { id: 'uw-19', fromId: 'ut-k2', fromTerminal: 'bot-1', toId: 'bus-ut-n', toTerminal: 'pin-12', wireType: 'N', crossSectionMm2: 1.5 },
     { id: 'uw-20', fromId: 'ut-k3', fromTerminal: 'bot-1', toId: 'bus-ut-n', toTerminal: 'pin-13', wireType: 'N', crossSectionMm2: 1.5 },
@@ -848,9 +848,9 @@ function buildPanelUtamaPreset(): PanelProject {
     { id: 'uw-35', fromId: 'ut-plc', fromTerminal: 'bot-3', toId: 'ut-k3', toTerminal: 'top-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
 
     // RS-485 Modbus RTU Daisy Chain (1P Meters -> 3P iEM3255 -> MOXA MB3170)
-    { id: 'uw-36', fromId: 'ut-mtr-l1', fromTerminal: 'bot-1', toId: 'ut-mtr-l2', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
-    { id: 'uw-37', fromId: 'ut-mtr-l2', fromTerminal: 'bot-1', toId: 'ut-mtr-l3', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
-    { id: 'uw-38', fromId: 'ut-mtr-l3', fromTerminal: 'bot-1', toId: 'ut-mtr-3p', toTerminal: 'top-4', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-36', fromId: 'ut-mtr-l1', fromTerminal: 'bot-a', toId: 'ut-mtr-l2', toTerminal: 'bot-a', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-37', fromId: 'ut-mtr-l2', fromTerminal: 'bot-a', toId: 'ut-mtr-l3', toTerminal: 'bot-a', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-38', fromId: 'ut-mtr-l3', fromTerminal: 'bot-a', toId: 'ut-mtr-3p', toTerminal: 'top-4', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-39', fromId: 'ut-mtr-3p', fromTerminal: 'top-4', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-40', fromId: 'ut-mtr-3p', fromTerminal: 'bot-4', toId: 'ut-gw', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
   ];

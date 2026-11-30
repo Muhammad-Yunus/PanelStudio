@@ -9,10 +9,9 @@ import {
   PlusSquare,
   Search,
   Spline,
-  Zap,
 } from 'lucide-react';
 import { BRAND_META } from '../data/catalog.ts';
-import type { BrandId, BusbarBlock, CatalogItem, ComponentCategory } from '../types/panel.ts';
+import type { BrandId, CatalogItem, ComponentCategory } from '../types/panel.ts';
 import { ComponentThumbnailSvg } from './DinComponentSvg.tsx';
 
 interface LeftSidebarProps {
@@ -24,9 +23,6 @@ interface LeftSidebarProps {
   onCloseLibrary: () => void;
   onSelectTool: (tool: 'select' | 'pan' | 'wire') => void;
   onAddRail: () => void;
-  onAddCombBusbar: () => void;
-  onAddBusbar: (kind: BusbarBlock['kind']) => void;
-  onAddDuct: () => void;
   onPickCatalogItem: (item: CatalogItem | null) => void;
 }
 
@@ -53,9 +49,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onCloseLibrary,
   onSelectTool,
   onAddRail,
-  onAddCombBusbar,
-  onAddBusbar,
-  onAddDuct,
   onPickCatalogItem,
 }) => {
   const [search, setSearch] = useState('');
@@ -117,14 +110,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       active: false,
       icon: PlusSquare,
       onClick: onAddRail,
-    },
-    {
-      id: 'add-comb',
-      label: 'Add Comb Busbar',
-      shortcut: 'C',
-      active: false,
-      icon: Zap,
-      onClick: onAddCombBusbar,
     },
   ];
 
@@ -205,42 +190,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
-
-            {/* Soft Pastel Busbar & 3.5cm Duct Buttons */}
-            <div className="flex items-center gap-1 pt-0.5 flex-wrap">
-              <span className="text-[10px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase mr-auto">
-                Bars & Duct
-              </span>
-              <button
-                type="button"
-                onClick={() => onAddBusbar('N')}
-                className="px-1.5 py-1 rounded text-[10.5px] font-semibold bg-[#E6F0FF] text-[#2B59C3] border border-[#BDD6FF] hover:bg-[#D7E7FF] dark:bg-[#132544] dark:text-blue-400 dark:border-blue-500/40 dark:hover:bg-blue-900/40 transition-colors"
-              >
-                + N
-              </button>
-              <button
-                type="button"
-                onClick={() => onAddBusbar('PE')}
-                className="px-1.5 py-1 rounded text-[10.5px] font-semibold bg-[#E6F6EC] text-[#1F7A4C] border border-[#B8E6CB] hover:bg-[#D5EFE0] dark:bg-[#0F291E] dark:text-emerald-400 dark:border-emerald-500/40 dark:hover:bg-emerald-900/40 transition-colors"
-              >
-                + PE
-              </button>
-              <button
-                type="button"
-                onClick={() => onAddBusbar('DC24_PLUS')}
-                className="px-1.5 py-1 rounded text-[10.5px] font-semibold bg-[#FFEBEB] text-[#C24141] border border-[#FCC5C5] hover:bg-[#FADCDC] dark:bg-[#2E1318] dark:text-red-400 dark:border-red-500/40 dark:hover:bg-red-900/40 transition-colors"
-              >
-                +24V
-              </button>
-              <button
-                type="button"
-                onClick={onAddDuct}
-                title="Add 3.5cm slotted wiring duct"
-                className="px-1.5 py-1 rounded text-[10.5px] font-semibold bg-[#ECEFF5] text-slate-700 border border-[#CBD5E1] hover:bg-[#E2E8F0] dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700 transition-colors"
-              >
-                + 3.5cm
-              </button>
             </div>
           </div>
 
@@ -328,7 +277,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
           {/* Bottom placement hint */}
           <div className="px-3 py-2 border-t border-[#DFE7F2] dark:border-slate-800/80 text-[10.5px] text-slate-500 dark:text-slate-400 bg-[#EFF4FB] dark:bg-[#0C121E]">
-            Drag onto a rail, or click — then pick a place
+            Drag onto canvas or rail, or click — then pick a place
           </div>
         </aside>
       )}

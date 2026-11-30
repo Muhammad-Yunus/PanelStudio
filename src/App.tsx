@@ -21,7 +21,7 @@ import { LeftSidebar } from './components/LeftSidebar.tsx';
 import { PanelCanvas } from './components/PanelCanvas.tsx';
 import { ProjectWizardModal } from './components/ProjectWizardModal.tsx';
 import { RightInspector } from './components/RightInspector.tsx';
-import { connectWireRespectingBranchLimit } from './engine/smartWiring.ts';
+import { connectWireRespectingBranchLimit, getBusbarKindSpec } from './engine/smartWiring.ts';
 import { COMPONENT_CATALOG } from './data/catalog.ts';
 import {
   PRESET_APARTMENT_1PH,
@@ -82,6 +82,7 @@ function cloneProject(p: PanelProject): PanelProject {
 function normalizeProjectBounds(p: PanelProject): PanelProject {
   const cloned = cloneProject(p);
   const dims = getPanelDimensionsMm(cloned);
+  cloned.combBusbars = [];
   cloned.settings = {
     ...cloned.settings,
     panelWidthMm: dims.widthMm,
@@ -308,7 +309,6 @@ export default function App() {
                 remainingComps.some((c) => c.railId === r.id) ||
                 (idx === 0 && prev.rails.every((allR) => delRailSet.has(allR.id)))
             );
-            const keptRailIds = new Set(remainingRails.map((r) => r.id));
             const removedIds = new Set([...delCompSet, ...delBusSet]);
             return {
               ...prev,
@@ -316,7 +316,7 @@ export default function App() {
               components: remainingComps,
               ducts: (prev.ducts || []).filter((d) => !delDuctSet.has(d.id)),
               busbars: prev.busbars.filter((b) => !delBusSet.has(b.id)),
-              combBusbars: prev.combBusbars.filter((comb) => keptRailIds.has(comb.railId)),
+              combBusbars: [],
               wires: prev.wires.filter(
                 (w) => !removedIds.has(w.fromId) && !removedIds.has(w.toId)
               ),
@@ -364,7 +364,7 @@ export default function App() {
             commitProjectChange((prev) => ({
               ...prev,
               rails: prev.rails.filter((r) => r.id !== selectedRailId),
-              combBusbars: prev.combBusbars.filter((comb) => comb.railId !== selectedRailId),
+              combBusbars: [],
             }));
             setSelectedRailId(null);
           }
@@ -586,6 +586,88 @@ export default function App() {
       setSelectedWireId(null);
       setSelectedBusbarId(null);
       setSelectedRailId(null);
+      setInspectorOpen(true);
+      return;
+    }
+
+    if (item.type === 'BUSBAR') {
+      const bounds = getActivePanelBounds(project);
+      const spec = getBusbarKindSpec('N');
+      const defaultTerminals = 6;
+      let chosen: {
+        orientation: 'vertical' | 'horizontal';
+        x: number;
+        y: number;
+        terminalsCount: number;
+      } | null = null;
+
+      if (pt) {
+        for (const tryOri of ['vertical', 'horizontal'] as const) {
+          const probe: Pick<BusbarBlock, 'kind' | 'orientation' | 'x' | 'y' | 'terminalsCount'> = {
+            kind: spec.kind,
+            orientation: tryOri,
+            x: Math.round(pt.x),
+            y: Math.round(pt.y),
+            terminalsCount: defaultTerminals,
+          };
+          if (isBusbarPositionValid(project, probe)) {
+            chosen = {
+              orientation: tryOri,
+              x: probe.x,
+              y: probe.y,
+              terminalsCount: defaultTerminals,
+            };
+            break;
+          }
+          const nudged = resolveBusbarPosition(project, probe);
+          if (
+            Math.hypot(nudged.x - pt.x, nudged.y - pt.y) <= 84 &&
+            isBusbarPositionValid(project, { ...probe, x: nudged.x, y: nudged.y })
+          ) {
+            chosen = {
+              orientation: tryOri,
+              x: nudged.x,
+              y: nudged.y,
+              terminalsCount: defaultTerminals,
+            };
+            break;
+          }
+        }
+      }
+
+      if (!chosen) {
+        chosen = findOptimalNewBusbarPlacement(project, spec.kind, defaultTerminals);
+      }
+
+      if (!chosen) {
+        notifyBoundaryBlock(
+          `Blocked: Distribution busbar cannot fit inside ${bounds.widthMm}×${bounds.heightMm}mm enclosure without overlapping or overflowing.`
+        );
+        setPendingPlaceItem(null);
+        return;
+      }
+
+      const finalBus: BusbarBlock = {
+        id: `bus-${Date.now()}`,
+        kind: spec.kind,
+        label: spec.label,
+        x: chosen.x,
+        y: chosen.y,
+        terminalsCount: chosen.terminalsCount,
+        color: spec.color,
+        orientation: chosen.orientation,
+      };
+      commitProjectChange((prev) => ({
+        ...prev,
+        busbars: [...prev.busbars, finalBus],
+      }));
+      setPendingPlaceItem(null);
+      setSelectedBusbarId(finalBus.id);
+      setSelectedComponentId(null);
+      setSelectedWireId(null);
+      setSelectedDuctId(null);
+      setSelectedRailId(null);
+      setMultiSelection(EMPTY_CANVAS_SELECTION);
       setInspectorOpen(true);
       return;
     }
@@ -846,11 +928,7 @@ export default function App() {
         rails: prev.rails.map((r) =>
           r.id === id ? { ...r, modulesCapacity: clamped } : r
         ),
-        combBusbars: prev.combBusbars.map((comb) =>
-          comb.railId === id && comb.endMod > clamped - 0.5
-            ? { ...comb, endMod: Math.max(comb.startMod + 0.5, clamped - 0.5) }
-            : comb
-        ),
+        combBusbars: [],
       };
     });
   };
@@ -925,14 +1003,7 @@ export default function App() {
     commitProjectChange((prev) => ({
       ...prev,
       rails: prev.rails.map((r) => (r.id === id ? finalRail : r)),
-      combBusbars: prev.combBusbars.map((comb) =>
-        comb.railId === id && comb.endMod > finalRail.modulesCapacity - 0.5
-          ? {
-              ...comb,
-              endMod: Math.max(comb.startMod + 0.5, finalRail.modulesCapacity - 0.5),
-            }
-          : comb
-      ),
+      combBusbars: [],
     }));
   };
 
@@ -951,46 +1022,9 @@ export default function App() {
     commitProjectChange((prev) => ({
       ...prev,
       rails: prev.rails.filter((r) => r.id !== id),
-      combBusbars: prev.combBusbars.filter((comb) => comb.railId !== id),
+      combBusbars: [],
     }));
     setSelectedRailId(null);
-  };
-
-  const handleAddDuct = () => {
-    const bounds = getActivePanelBounds(project);
-    const newId = `duct-${Date.now()}`;
-    const placement = findOptimalNewDuctPlacement(project, {
-      preferredOrientation: 'horizontal',
-      allowOrientationFallback: true,
-    });
-    if (!placement) {
-      notifyBoundaryBlock(
-        `Blocked: No free non-overlapping room (≥ 42mm) for another 3.5cm duct inside ${bounds.widthMm}×${bounds.heightMm}mm panel.`
-      );
-      return;
-    }
-    const finalDuct: CableDuct = {
-      id: newId,
-      label:
-        placement.orientation === 'vertical'
-          ? `Vertical Riser ${(project.ducts?.length || 0) + 1}`
-          : `Trunking ${(project.ducts?.length || 0) + 1}`,
-      orientation: placement.orientation,
-      x: placement.x,
-      y: placement.y,
-      lengthPx: placement.lengthPx,
-      widthMm: 35,
-    };
-    commitProjectChange((prev) => ({
-      ...prev,
-      ducts: [...(prev.ducts || []), finalDuct],
-    }));
-    setSelectedDuctId(newId);
-    setSelectedComponentId(null);
-    setSelectedWireId(null);
-    setSelectedBusbarId(null);
-    setSelectedRailId(null);
-    setInspectorOpen(true);
   };
 
   const handleAddRail = () => {
@@ -1034,75 +1068,6 @@ export default function App() {
     setInspectorOpen(true);
   };
 
-  const handleAddCombBusbar = () => {
-    const targetRail = project.rails[0];
-    if (!targetRail) return;
-    commitProjectChange((prev) => ({
-      ...prev,
-      combBusbars: [
-        ...prev.combBusbars,
-        {
-          id: `comb-${Date.now()}`,
-          railId: targetRail.id,
-          side: 'top',
-          startMod: 0,
-          endMod: Math.min(3.5, Math.max(0.5, targetRail.modulesCapacity - 0.5)),
-          poles: '1P',
-          ratingA: 63,
-          brand: 'schneider',
-          partNumber: 'A9XPH112',
-          conductor: 'L1',
-        },
-      ],
-    }));
-  };
-
-  const handleAddBusbar = (kind: BusbarBlock['kind']) => {
-    const bounds = getActivePanelBounds(project);
-    const labelMap: Record<BusbarBlock['kind'], string> = {
-      N: 'N',
-      PE: 'PE',
-      L: 'L',
-      DC24_PLUS: '+24V',
-      DC24_MINUS: '0V',
-    };
-    const colorMap: Record<BusbarBlock['kind'], BusbarBlock['color']> = {
-      N: 'blue',
-      PE: 'green',
-      L: 'amber',
-      DC24_PLUS: 'red',
-      DC24_MINUS: 'slate',
-    };
-    const placement = findOptimalNewBusbarPlacement(project, kind, kind === 'PE' ? 8 : 6);
-    if (!placement) {
-      notifyBoundaryBlock(
-        `Blocked: Busbar "${labelMap[kind]}" cannot fit inside ${bounds.widthMm}×${bounds.heightMm}mm enclosure without overlapping or overflowing.`
-      );
-      return;
-    }
-    const finalBus: BusbarBlock = {
-      id: `bus-${Date.now()}`,
-      kind,
-      label: labelMap[kind],
-      x: placement.x,
-      y: placement.y,
-      terminalsCount: placement.terminalsCount,
-      color: colorMap[kind],
-      orientation: placement.orientation,
-    };
-    commitProjectChange((prev) => ({
-      ...prev,
-      busbars: [...prev.busbars, finalBus],
-    }));
-    setSelectedBusbarId(finalBus.id);
-    setSelectedComponentId(null);
-    setSelectedWireId(null);
-    setSelectedDuctId(null);
-    setSelectedRailId(null);
-    setMultiSelection(EMPTY_CANVAS_SELECTION);
-    setInspectorOpen(true);
-  };
-
   const handleUpdateBusbar = (id: string, patch: Partial<BusbarBlock>) => {
     const bounds = getActivePanelBounds(project);
     const target = project.busbars.find((b) => b.id === id);
@@ -1120,8 +1085,8 @@ export default function App() {
     if (patch.orientation === 'vertical') {
       const optimal = findOptimalNewBusbarPlacement(
         project,
-        target.kind,
-        target.terminalsCount,
+        nextCandidate.kind,
+        nextCandidate.terminalsCount,
         id
       );
       if (optimal && optimal.orientation === 'vertical') {
@@ -1147,7 +1112,7 @@ export default function App() {
     const resolvedBus = { ...nextCandidate, x: resolved.x, y: resolved.y };
     if (!isBusbarPositionValid(project, resolvedBus, id)) {
       notifyBoundaryBlock(
-        `Blocked: "${target.label}" busbar cannot switch orientation without overlapping or overflowing ${bounds.widthMm}×${bounds.heightMm}mm.`
+        `Blocked: "${target.label}" busbar update cannot fit without overlapping or overflowing ${bounds.widthMm}×${bounds.heightMm}mm.`
       );
       return;
     }
@@ -1545,9 +1510,6 @@ export default function App() {
           onCloseLibrary={() => setLibraryOpen(false)}
           onSelectTool={(t) => setActiveTool(t)}
           onAddRail={handleAddRail}
-          onAddCombBusbar={handleAddCombBusbar}
-          onAddBusbar={handleAddBusbar}
-          onAddDuct={handleAddDuct}
           onPickCatalogItem={(item) => {
             setPendingPlaceItem(item);
           }}

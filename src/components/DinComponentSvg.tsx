@@ -77,10 +77,10 @@ function ScrewTerminal({
     side === 'top'
       ? hasTwoTier
         ? cy + outerR + 5.6
-        : cy + outerR + 6.4
+        : cy + outerR + 7.2
       : hasTwoTier
       ? cy - outerR - 2.2
-      : cy - outerR - 2.6;
+      : cy - outerR - 2.8;
 
   const fontSize =
     density === 'dense'
@@ -251,8 +251,8 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
   const isEnergized = elecState?.energized ?? false;
   const hasTwoTierTop = terminals.some((t) => t.side === 'top' && t.tier === 1);
   const hasTwoTierBot = terminals.some((t) => t.side === 'bottom' && t.tier === 1);
-  const topShoulderY = hasTwoTierTop ? 36 : 25.5;
-  const botShoulderY = h - (hasTwoTierBot ? 36 : 25.5);
+  const topShoulderY = hasTwoTierTop ? 36 : 26.5;
+  const botShoulderY = h - (hasTwoTierBot ? 36 : 26.5);
 
   // Blanking plate special render
   if (component.type === 'BLANKING_PLATE') {
@@ -387,34 +387,37 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
               ? `${component.ratingA}A`
               : `${component.curve || 'C'}${component.ratingA}`}
           </text>
-          {/* Breaking capacity box [6000] */}
-          {component.breakingCapacityKa > 0 && (
-            <g>
-              <rect
-                x={w / 2 - 16}
-                y={104}
-                width={32}
-                height={13}
-                rx={1.5}
-                fill="#FFFFFF"
-                stroke="#64748B"
-                strokeWidth={0.9}
-              />
-              <text
-                x={w / 2}
-                y={113.5}
-                textAnchor="middle"
-                fontSize="8.5"
-                fontWeight="600"
-                fill="#1E293B"
-                className="select-none font-mono-tabular"
-              >
-                {component.breakingCapacityKa * 1000}
-              </text>
-            </g>
-          )}
+          {/* Breaking capacity box [6000] / [50000] */}
+          {component.breakingCapacityKa > 0 && (() => {
+            const boxW = component.breakingCapacityKa >= 10 ? 38 : 32;
+            return (
+              <g>
+                <rect
+                  x={w / 2 - boxW / 2}
+                  y={104}
+                  width={boxW}
+                  height={13}
+                  rx={1.5}
+                  fill="#FFFFFF"
+                  stroke="#64748B"
+                  strokeWidth={0.9}
+                />
+                <text
+                  x={w / 2}
+                  y={113.5}
+                  textAnchor="middle"
+                  fontSize="8.5"
+                  fontWeight="600"
+                  fill="#1E293B"
+                  className="select-none font-mono-tabular"
+                >
+                  {component.breakingCapacityKa * 1000}
+                </text>
+              </g>
+            );
+          })()}
           {component.type === 'RCBO' && (
-            <text x={w / 2} y={124} textAnchor="middle" fontSize="8" fontWeight="600" fill="#475569">
+            <text x={w / 2} y={121} textAnchor="middle" fontSize="7.5" fontWeight="600" fill="#475569">
               {component.rcdSensitivityMa || 30}mA
             </text>
           )}
@@ -1138,7 +1141,15 @@ export const ComponentThumbnailSvg: React.FC<{ item: CatalogItem }> = ({ item })
     <svg viewBox="0 0 36 32" className="w-8 h-7 shrink-0 rounded-[3px] bg-slate-200 border border-slate-400/50">
       <rect x="0" y="0" width="36" height="32" fill="#E2E8F0" />
       <rect x="0" y="5" width="36" height="2" fill={brandMeta.accentColor} />
-      {item.type === 'WIRING_DUCT' ? (
+      {item.type === 'BUSBAR' ? (
+        <>
+          <rect x="4" y="10" width="28" height="12" rx="2" fill="#1D4ED8" stroke="#1E293B" strokeWidth="0.7" />
+          <rect x="6" y="12" width="24" height="8" rx="1" fill="#EAB308" />
+          {[9.5, 14, 18.5, 23, 27].map((bx) => (
+            <circle key={bx} cx={bx} cy="16" r="1.5" fill="#FEF08A" stroke="#854D0E" strokeWidth="0.5" />
+          ))}
+        </>
+      ) : item.type === 'WIRING_DUCT' ? (
         <>
           <rect x="3" y="9" width="30" height="14" rx="1.5" fill="#CBD5E1" stroke="#64748B" strokeWidth="0.8" />
           {[6, 11, 16, 21, 26].map((tx) => (
