@@ -661,7 +661,14 @@ export default function App() {
           : pt && pt.y <= bounds.y + bounds.h / 2
           ? 'top'
           : undefined;
-      const cableType = item.id.includes('nyfgby') ? 'NYFGBY' : 'NYM';
+      const hasThreePhasePanel =
+        project.settings.phases === 3 ||
+        project.components.some((c) => c.poles === '3P' || c.poles === '4P');
+      const cableType = item.id.includes('nyfgby')
+        ? 'NYFGBY'
+        : direction === 'in' && hasThreePhasePanel
+        ? 'NYFGBY'
+        : undefined;
       const newCable = buildDefaultCable(project, {
         direction,
         cableType,
@@ -672,6 +679,7 @@ export default function App() {
         const placedCable: PanelCable = { ...newCable };
         const draft: PanelProject = {
           ...prev,
+          components: prev.components.map((c) => ({ ...c })),
           busbars: prev.busbars.map((b) => ({ ...b })),
           wires: prev.wires.map((w) => ({ ...w })),
           cables: [...(prev.cables || []), placedCable],
@@ -1421,6 +1429,7 @@ export default function App() {
       const placedCable: PanelCable = { ...newCable };
       const draft: PanelProject = {
         ...prev,
+        components: prev.components.map((c) => ({ ...c })),
         busbars: prev.busbars.map((b) => ({ ...b })),
         wires: prev.wires.map((w) => ({ ...w })),
         cables: [...(prev.cables || []), placedCable],
