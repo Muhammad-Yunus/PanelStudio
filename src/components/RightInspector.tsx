@@ -5,6 +5,7 @@ import {
   computeMinRequiredPanelMm,
   getActivePanelBounds,
   getPanelDimensionsMm,
+  getRailHeightForComponents,
   getRailWidthLimits,
   LAYOUT_DEVICE_HEIGHT,
   LAYOUT_MOD_WIDTH,
@@ -21,15 +22,24 @@ import {
   getBusbarKindSpec,
   normalizeBusbarKind,
 } from '../engine/smartWiring.ts';
+import {
+  FIELD_CABLE_SPECS,
+  FIELD_CABLE_TYPE_LIST,
+  suggestGlandSize,
+} from '../engine/cables.ts';
 import type {
   BrandId,
   BusbarBlock,
   CableDuct,
   ComponentElectricalState,
   DinRail,
+  FieldCableDirection,
+  FieldCableType,
+  PanelCable,
   PanelComponent,
   PanelProject,
   PanelSettings,
+  TerminalElectricalState,
   WireConnection,
   WireType,
 } from '../types/panel.ts';
@@ -42,6 +52,8 @@ interface RightInspectorProps {
   selectedBusbar: BusbarBlock | null;
   selectedDuct: CableDuct | null;
   selectedRail: DinRail | null;
+  selectedCable: PanelCable | null;
+  selectedCableState?: { energized: boolean; terminals: Record<string, TerminalElectricalState> } | null;
   multiSelection: CanvasSelection;
   inspectorOpen: boolean;
   onCloseInspector: () => void;
@@ -58,6 +70,11 @@ interface RightInspectorProps {
   onDeleteDuct: (id: string) => void;
   onUpdateRail: (id: string, patch: Partial<DinRail>) => void;
   onDeleteRail: (id: string) => void;
+  onAddCable: (direction: FieldCableDirection) => void;
+  onSelectCable: (id: string | null) => void;
+  onUpdateCable: (id: string, patch: Partial<PanelCable>) => void;
+  onDeleteCable: (id: string) => void;
+  onAutoWireCable: (id: string) => void;
 }
 
 const SOURCE_ROLES: Array<{ key: PanelComponent['sourceRole']; label: string; dotColor: string }> = [
@@ -79,6 +96,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   selectedBusbar,
   selectedDuct,
   selectedRail,
+  selectedCable,
+  selectedCableState,
   multiSelection,
   inspectorOpen,
   onCloseInspector,
@@ -95,16 +114,32 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onDeleteDuct,
   onUpdateRail,
   onDeleteRail,
+  onAddCable,
+  onSelectCable,
+  onUpdateCable,
+  onDeleteCable,
+  onAutoWireCable,
 }) => {
-  const optimalSizeResult = useMemo(() => findOptimalPanelDimensions(project, { preferVertical: true }), [project]);
+  const dimsMm = getPanelDimensionsMm(project);
+  const [draftWidthMm, setDraftWidthMm] = useState(String(dimsMm.widthMm));
+  const [draftHeightMm, setDraftHeightMm] = useState(String(dimsMm.heightMm));
+
+  useEffect(() => {
+    setDraftWidthMm(String(dimsMm.widthMm));
+    setDraftHeightMm(String(dimsMm.heightMm));
+  }, [dimsMm.widthMm, dimsMm.heightMm]);
+
+  const optimalSizeResult = useMemo(
+    () => (inspectorOpen ? findOptimalPanelDimensions(project, { preferVertical: true }) : null),
+    [inspectorOpen, project]
+  );
 
   if (!inspectorOpen) return null;
 
   const { settings } = project;
-  const dimsMm = getPanelDimensionsMm(project);
   const activeBounds = getActivePanelBounds(project);
   const minRequiredMm = computeMinRequiredPanelMm(project);
-  const bestOptimal = optimalSizeResult.best?.fits ? optimalSizeResult.best : null;
+  const bestOptimal = optimalSizeResult?.best?.fits ? optimalSizeResult.best : null;
   const hasSmallerOptimal =
     bestOptimal !== null && bestOptimal.metrics.areaMm2 < dimsMm.widthMm * dimsMm.heightMm;
   const multiTotalCount =
@@ -113,14 +148,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     multiSelection.ducts.length +
     multiSelection.busbars.length;
   const showMultiInspector = multiTotalCount > 1 && !selectedWire;
-
-  const [draftWidthMm, setDraftWidthMm] = useState(String(dimsMm.widthMm));
-  const [draftHeightMm, setDraftHeightMm] = useState(String(dimsMm.heightMm));
-
-  useEffect(() => {
-    setDraftWidthMm(String(dimsMm.widthMm));
-    setDraftHeightMm(String(dimsMm.heightMm));
-  }, [dimsMm.widthMm, dimsMm.heightMm]);
 
   const commitEnclosureDims = (nextW: number, nextH: number) => {
     const clampedW = Math.max(MIN_PANEL_WIDTH_MM, Math.min(MAX_PANEL_WIDTH_MM, Math.round(nextW)));
@@ -539,10 +566,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           minX,
           Math.round(activeBounds.right - 15 - selectedRail.modulesCapacity * LAYOUT_MOD_WIDTH)
         );
-        const minY = Math.round(activeBounds.y + LAYOUT_DEVICE_HEIGHT / 2 + 6);
+        const railH = getRailHeightForComponents(selectedRail.id, project.components);
+        const minY = Math.round(activeBounds.y + railH / 2 + 6);
         const maxY = Math.max(
           minY,
-          Math.round(activeBounds.bottom - LAYOUT_DEVICE_HEIGHT / 2 - 6)
+          Math.round(activeBounds.bottom - railH / 2 - 6)
         );
         const centeredX = Math.max(
           minX,
@@ -735,7 +763,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   {selectedComponent.type}
                 </div>
                 <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-                  {selectedComponent.modules} mod. · {selectedComponent.poles}
+                  {selectedComponent.mountType === 'panel_door' || selectedComponent.type === 'INDICATOR'
+                    ? `Panel Door Ø22mm · ${selectedComponent.poles}`
+                    : selectedComponent.mountType === 'backplate'
+                    ? `Backplate Bolted · ${selectedComponent.modules} mod · ${selectedComponent.poles}`
+                    : `DIN Rail 35mm · ${selectedComponent.modules} mod · ${selectedComponent.poles}`}
                 </div>
               </div>
             </div>
@@ -925,12 +957,70 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
                 Connection
               </div>
-              {selectedComponent.type !== 'PLC_CPU' &&
+              {selectedComponent.type === 'INDICATOR' || selectedComponent.mountType === 'panel_door' ? (
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mb-1">
+                      PILOT LAMP LENS COLOR
+                    </div>
+                    <div className={`grid grid-cols-4 gap-1 ${segTrackCls}`}>
+                      {(['green', 'red', 'amber', 'blue'] as const).map((col) => (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() =>
+                            onUpdateComponent(selectedComponent.id, { indicatorColor: col })
+                          }
+                          className={`py-1 text-[10.5px] font-semibold capitalize rounded transition-colors ${
+                            (selectedComponent.indicatorColor || 'green') === col
+                              ? segActiveCls
+                              : segIdleCls
+                          }`}
+                        >
+                          {col}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mb-1">DOOR X (px)</div>
+                      <input
+                        type="number"
+                        value={Math.round(selectedComponent.mountX ?? 500)}
+                        onChange={(e) =>
+                          onUpdateComponent(selectedComponent.id, {
+                            mountType: 'panel_door',
+                            mountX: Math.max(24, Number(e.target.value) || 0),
+                          })
+                        }
+                        className={`w-full font-mono-tabular ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mb-1">DOOR Y (px)</div>
+                      <input
+                        type="number"
+                        value={Math.round(selectedComponent.mountY ?? 60)}
+                        onChange={(e) =>
+                          onUpdateComponent(selectedComponent.id, {
+                            mountType: 'panel_door',
+                            mountY: Math.max(24, Number(e.target.value) || 0),
+                          })
+                        }
+                        className={`w-full font-mono-tabular ${inputCls}`}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : selectedComponent.type !== 'PLC_CPU' &&
               selectedComponent.type !== 'DC_PSU' &&
               selectedComponent.type !== 'METER' &&
               selectedComponent.type !== 'MODBUS_GATEWAY' &&
               selectedComponent.type !== 'ETH_SWITCH' &&
               selectedComponent.type !== 'CONTACTOR' &&
+              selectedComponent.type !== 'TERMINAL_BLOCK' &&
+              selectedComponent.type !== 'ESTOP_STATION' &&
               selectedComponent.poles !== '3P' &&
               selectedComponent.poles !== '4P' ? (
                 <>
@@ -1195,8 +1285,352 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </>
       )}
 
+      {/* ================= FIELD CABLE INSPECTOR ================= */}
+      {!showMultiInspector &&
+        selectedCable &&
+        !selectedComponent &&
+        !selectedWire &&
+        !selectedBusbar &&
+        !selectedDuct &&
+        !selectedRail && (() => {
+          const spec = FIELD_CABLE_SPECS[selectedCable.cableType] || FIELD_CABLE_SPECS.NYM;
+          const isIn = selectedCable.direction === 'in';
+          return (
+            <>
+              <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-6 h-6 rounded flex items-center justify-center shrink-0 border ${
+                      isIn
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-500/40 dark:text-emerald-300'
+                        : 'bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-950/60 dark:border-blue-500/40 dark:text-blue-300'
+                    }`}
+                  >
+                    {isIn ? <ArrowDown className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      {selectedCable.label} · {isIn ? 'Cable In (Supply)' : 'Cable Out (Load)'}
+                    </div>
+                    <div className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                      {selectedCable.cableType} {selectedCable.cores}×{selectedCable.crossSectionMm2}mm² · {selectedCable.glandSize || 'M25'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onDeselect}
+                  className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white rounded hover:bg-[#E7EEF8] dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto dark-scroll p-3.5 space-y-4">
+                {/* Live status */}
+                <div className="flex items-center justify-between px-2.5 py-2 rounded-md bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-800">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Signal State
+                  </span>
+                  <span
+                    className={`text-xs font-semibold ${
+                      selectedCableState?.energized
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {selectedCableState?.energized
+                      ? isIn
+                        ? 'Grid Live'
+                        : 'Energized'
+                      : 'Open / No Supply'}
+                  </span>
+                </div>
+
+                {/* Direction */}
+                <div>
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    Direction
+                  </span>
+                  <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                    {(['in', 'out'] as const).map((dir) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() =>
+                          onUpdateCable(selectedCable.id, {
+                            direction: dir,
+                            entrySide: dir === 'in' ? 'top' : 'bottom',
+                          })
+                        }
+                        className={`py-1 text-xs font-medium rounded transition-colors ${
+                          selectedCable.direction === dir ? segActiveCls : segIdleCls
+                        }`}
+                      >
+                        {dir === 'in' ? 'Cable In (Supply)' : 'Cable Out (Load)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Cable Type */}
+                <label className="block">
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    Cable Standard Type
+                  </span>
+                  <select
+                    value={selectedCable.cableType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as FieldCableType;
+                      const nextSpec = FIELD_CABLE_SPECS[nextType];
+                      onUpdateCable(selectedCable.id, {
+                        cableType: nextType,
+                        installMethod: nextSpec.defaultInstallMethod,
+                        cores:
+                          nextType === 'NYA'
+                            ? 1
+                            : nextType === 'LIYCY'
+                            ? 2
+                            : selectedCable.cores < 2
+                            ? nextSpec.defaultCoresOut
+                            : selectedCable.cores,
+                      });
+                    }}
+                    className={`w-full ${inputCls}`}
+                  >
+                    {FIELD_CABLE_TYPE_LIST.map((t) => (
+                      <option key={t} value={t}>
+                        {FIELD_CABLE_SPECS[t].label} — {FIELD_CABLE_SPECS[t].shortDesc}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-1 block">
+                    {spec.shortDesc} · Gland: {spec.glandTone}
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    Cable Tag / Label
+                  </span>
+                  <input
+                    type="text"
+                    value={selectedCable.label}
+                    onChange={(e) => onUpdateCable(selectedCable.id, { label: e.target.value })}
+                    className={`w-full ${inputCls}`}
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase block mb-0.5">
+                      Cores
+                    </span>
+                    <select
+                      value={selectedCable.cores}
+                      onChange={(e) => {
+                        const cores = Number(e.target.value);
+                        onUpdateCable(selectedCable.id, {
+                          cores,
+                          phaseAssignment: cores >= 4 ? '3P' : selectedCable.phaseAssignment === '3P' ? 'L1' : selectedCable.phaseAssignment,
+                          glandSize: suggestGlandSize(cores, selectedCable.crossSectionMm2),
+                        });
+                      }}
+                      className={`w-full font-mono-tabular ${inputCls}`}
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n} Core{n > 1 ? 's' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase block mb-0.5">
+                      Size (mm²)
+                    </span>
+                    <select
+                      value={selectedCable.crossSectionMm2}
+                      onChange={(e) => {
+                        const mm2 = Number(e.target.value);
+                        onUpdateCable(selectedCable.id, {
+                          crossSectionMm2: mm2,
+                          glandSize: suggestGlandSize(selectedCable.cores, mm2),
+                        });
+                      }}
+                      className={`w-full font-mono-tabular ${inputCls}`}
+                    >
+                      {[0.75, 1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120].map((mm) => (
+                        <option key={mm} value={mm}>
+                          {mm} mm²
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                {selectedCable.cores <= 3 && selectedCable.cableType !== 'LIYCY' && (
+                  <div>
+                    <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                      Phase Assignment
+                    </span>
+                    <div className={`grid grid-cols-3 gap-1 ${segTrackCls}`}>
+                      {(['L1', 'L2', 'L3'] as const).map((ph) => (
+                        <button
+                          key={ph}
+                          type="button"
+                          onClick={() => onUpdateCable(selectedCable.id, { phaseAssignment: ph })}
+                          className={`py-1 text-xs font-mono-tabular font-medium rounded transition-colors ${
+                            (selectedCable.phaseAssignment || 'L1') === ph ? segActiveCls : segIdleCls
+                          }`}
+                        >
+                          {ph}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    Enclosure Entry Wall
+                  </span>
+                  <div className={`grid grid-cols-2 gap-1 ${segTrackCls}`}>
+                    {(['top', 'bottom'] as const).map((side) => (
+                      <button
+                        key={side}
+                        type="button"
+                        onClick={() => onUpdateCable(selectedCable.id, { entrySide: side })}
+                        className={`py-1 text-xs font-medium rounded capitalize transition-colors ${
+                          selectedCable.entrySide === side ? segActiveCls : segIdleCls
+                        }`}
+                      >
+                        {side} gland
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase block mb-0.5">
+                      Length (m)
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={selectedCable.lengthM}
+                      onChange={(e) =>
+                        onUpdateCable(selectedCable.id, {
+                          lengthM: Math.max(1, Number(e.target.value) || 10),
+                        })
+                      }
+                      className={`w-full font-mono-tabular ${inputCls}`}
+                    />
+                  </label>
+                  <label>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase block mb-0.5">
+                      Cable Gland
+                    </span>
+                    <select
+                      value={selectedCable.glandSize || 'M25'}
+                      onChange={(e) => onUpdateCable(selectedCable.id, { glandSize: e.target.value })}
+                      className={`w-full font-mono-tabular ${inputCls}`}
+                    >
+                      {['M16', 'M20', 'M25', 'M32', 'M40', 'M50', 'M63'].map((g) => (
+                        <option key={g} value={g}>
+                          PG / {g}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block">
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    Install Method
+                  </span>
+                  <select
+                    value={selectedCable.installMethod || 'conduit'}
+                    onChange={(e) =>
+                      onUpdateCable(selectedCable.id, {
+                        installMethod: e.target.value as PanelCable['installMethod'],
+                      })
+                    }
+                    className={`w-full ${inputCls}`}
+                  >
+                    <option value="conduit">Conduit / Pipe</option>
+                    <option value="tray">Cable Tray / Ladder</option>
+                    <option value="underground">Direct Underground Trench</option>
+                    <option value="in_wall">In-Wall Concealed</option>
+                    <option value="free_air">Free Air Cleated</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    {isIn ? 'Target Incomer Device' : 'Source Breaker / Device'}
+                  </span>
+                  <select
+                    value={selectedCable.targetEntityId || ''}
+                    onChange={(e) =>
+                      onUpdateCable(selectedCable.id, {
+                        targetEntityId: e.target.value || undefined,
+                      })
+                    }
+                    className={`w-full ${inputCls}`}
+                  >
+                    <option value="">Auto-detect best device</option>
+                    {project.components
+                      .filter((c) => c.type !== 'BLANKING_PLATE')
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.poles} {c.ratingA > 0 ? `${c.ratingA}A` : c.type})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase block mb-1">
+                    Destination / Origin Note
+                  </span>
+                  <input
+                    type="text"
+                    value={selectedCable.destinationNote || ''}
+                    onChange={(e) =>
+                      onUpdateCable(selectedCable.id, { destinationNote: e.target.value })
+                    }
+                    placeholder={isIn ? 'e.g. PLN / Trafo MDP' : 'e.g. Pompa / AC / Penerangan'}
+                    className={`w-full ${inputCls}`}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => onAutoWireCable(selectedCable.id)}
+                  className="w-full py-2 px-3 rounded-md bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 dark:bg-blue-950/60 dark:hover:bg-blue-900/70 dark:border-blue-500/40 dark:text-blue-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Auto-Wire Cable Cores
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onDeleteCable(selectedCable.id)}
+                  className="w-full py-2 px-3 rounded-md bg-[#FDECEC] hover:bg-[#FADADA] border border-[#F5B7B7] text-rose-700 dark:bg-red-950/60 dark:hover:bg-red-900/70 dark:border-red-500/40 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete cable
+                </button>
+              </div>
+            </>
+          );
+        })()}
+
       {/* ================= PANEL SETTINGS ================= */}
-      {!showMultiInspector && !selectedComponent && !selectedWire && !selectedBusbar && !selectedDuct && !selectedRail && (
+      {!showMultiInspector && !selectedComponent && !selectedWire && !selectedBusbar && !selectedDuct && !selectedRail && !selectedCable && (
         <>
           <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -1626,6 +2060,65 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <div className="p-2.5 rounded-md bg-[#EBF1FF] border border-[#C6D5FA] text-slate-700 dark:bg-[#10203E] dark:border-blue-500/35 dark:text-slate-300 text-[11px] leading-relaxed">
                 Refines breaking capacity (Icu) and disconnection loop impedance (Zs) across all branch circuits.
               </div>
+            </div>
+
+            {/* FIELD CABLES (IN & OUT) */}
+            <div className="space-y-2.5 pt-3.5 border-t border-[#DFE7F2] dark:border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
+                  Field Cables ({project.cables?.length ?? 0})
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onAddCable('in')}
+                    className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 dark:bg-emerald-950/60 dark:border-emerald-500/40 dark:text-emerald-300 text-[10px] font-semibold"
+                  >
+                    + In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAddCable('out')}
+                    className="px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 dark:bg-blue-950/60 dark:border-blue-500/40 dark:text-blue-300 text-[10px] font-semibold"
+                  >
+                    + Out
+                  </button>
+                </div>
+              </div>
+              {(project.cables?.length ?? 0) === 0 ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  No external NYM / NYFGBY field cables added yet. Drag from Infrastructure or click + In / + Out.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {project.cables!.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => onSelectCable(c.id)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-md bg-white hover:bg-[#EDF2FA] dark:bg-[#151F32] dark:hover:bg-slate-800 border border-[#D4DFED] dark:border-slate-800 flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {c.label} · {c.cableType} {c.cores}×{c.crossSectionMm2}mm²
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {c.entrySide.toUpperCase()} {c.glandSize || ''} · {c.destinationNote || '—'}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase shrink-0 ${
+                          c.direction === 'in'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
+                            : 'bg-blue-100 text-blue-800 dark:bg-blue-950/80 dark:text-blue-300'
+                        }`}
+                      >
+                        {c.direction}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </>

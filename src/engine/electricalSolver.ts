@@ -1,5 +1,6 @@
 import { COMPONENT_CATALOG } from '../data/catalog.ts';
 import { checkPanelBoundaryOverflows } from './antiOverlap.ts';
+import { getCableCoreTerminals } from './cables.ts';
 import type {
   ComponentElectricalState,
   PanelComponent,
@@ -55,11 +56,16 @@ export function getTerminalLocalCoords(
 ): { cx: number; cy: number; hasTwoTier: boolean } {
   const hasTwoTier = allTerminals.some((t) => t.side === term.side && t.tier === 1);
   const cx = term.slotOffset * modWidth;
+  const singleRowOffset = deviceHeight > 220 ? 14.5 : 9.5;
   if (term.side === 'top') {
-    const cy = hasTwoTier ? (term.tier === 1 ? 23 : 9) : 9.5;
+    const cy = hasTwoTier ? (term.tier === 1 ? 23 : 9) : singleRowOffset;
     return { cx, cy, hasTwoTier };
   }
-  const cy = hasTwoTier ? (term.tier === 1 ? deviceHeight - 23 : deviceHeight - 9) : deviceHeight - 9.5;
+  const cy = hasTwoTier
+    ? term.tier === 1
+      ? deviceHeight - 23
+      : deviceHeight - 9
+    : deviceHeight - singleRowOffset;
   return { cx, cy, hasTwoTier };
 }
 
@@ -81,14 +87,14 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
   if (comp.catalogId === 'cat-meter-iem2050' || (comp.type === 'METER' && comp.modules <= 1.2)) {
     const m = comp.modules;
     return [
-      { id: 'top-n1', label: 'N', side: 'top', slotOffset: 0.27 * m, role: 'N', tier: 0 },
-      { id: 'top-n2', label: 'N', side: 'top', slotOffset: 0.73 * m, role: 'N', tier: 0 },
-      { id: 'top-p-', label: 'P-', side: 'top', slotOffset: 0.27 * m, role: 'SIGNAL', tier: 1 },
-      { id: 'top-p+', label: 'P+', side: 'top', slotOffset: 0.73 * m, role: 'SIGNAL', tier: 1 },
-      { id: 'bot-b', label: 'B', side: 'bottom', slotOffset: 0.27 * m, role: 'SIGNAL', tier: 1 },
-      { id: 'bot-a', label: 'A', side: 'bottom', slotOffset: 0.73 * m, role: 'SIGNAL', tier: 1 },
-      { id: 'bot-lin', label: 'Lin', side: 'bottom', slotOffset: 0.27 * m, role: 'L1', tier: 0 },
-      { id: 'bot-lout', label: 'Lout', side: 'bottom', slotOffset: 0.73 * m, role: 'L1', tier: 0 },
+      { id: 'top-lin', label: 'L-IN', side: 'top', slotOffset: 0.27 * m, role: 'L1', tier: 0 },
+      { id: 'top-lout', label: 'L-OUT', side: 'top', slotOffset: 0.73 * m, role: 'L1', tier: 0 },
+      { id: 'top-p+', label: 'P+', side: 'top', slotOffset: 0.27 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'top-p-', label: 'P-', side: 'top', slotOffset: 0.73 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'bot-b', label: 'D0-', side: 'bottom', slotOffset: 0.27 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'bot-a', label: 'D1+', side: 'bottom', slotOffset: 0.73 * m, role: 'SIGNAL', tier: 1 },
+      { id: 'bot-n1', label: 'N-IN', side: 'bottom', slotOffset: 0.27 * m, role: 'N', tier: 0 },
+      { id: 'bot-n2', label: 'N-OUT', side: 'bottom', slotOffset: 0.73 * m, role: 'N', tier: 0 },
     ];
   }
   if (
@@ -98,16 +104,25 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
     (comp.type === 'PLC_CPU' ||
       comp.type === 'PLC_IO' ||
       comp.type === 'DC_PSU' ||
-      comp.type === 'LED_PSU' ||
       comp.type === 'MODBUS_GATEWAY' ||
       comp.type === 'ETH_SWITCH' ||
       comp.type === 'METER' ||
+      comp.type === 'TERMINAL_BLOCK' ||
       comp.type === 'ESTOP_STATION')
   ) {
     const ratio = comp.modules / Math.max(0.5, cat.defaultModules);
     return cat.terminals.map((t) => ({ ...t, slotOffset: Number((t.slotOffset * ratio).toFixed(2)) }));
   }
   if (comp.poles === '1P') {
+    if (comp.type === 'RELAY_INTERFACE') {
+      const cx = Number((comp.modules * 0.5).toFixed(2));
+      return [
+        { id: 'top-0', label: 'A1', side: 'top', slotOffset: cx, role: 'COIL_A1', tier: 0 },
+        { id: 'top-1', label: '11', side: 'top', slotOffset: cx, role: 'COM', tier: 1 },
+        { id: 'bot-0', label: 'A2', side: 'bottom', slotOffset: cx, role: 'COIL_A2', tier: 0 },
+        { id: 'bot-1', label: '14', side: 'bottom', slotOffset: cx, role: 'NO', tier: 1 },
+      ];
+    }
     if (comp.type === 'CONTACTOR' && comp.modules <= 1.2) {
       return [
         { id: 'top-0', label: '1', side: 'top', slotOffset: 0.3 * comp.modules, role: 'L1', tier: 0 },
@@ -143,6 +158,14 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
     }
     const left = 0.5;
     const right = comp.modules - 0.5;
+    if (comp.catalogId === 'cat-rcd-abb' || comp.series?.includes('F202')) {
+      return [
+        { id: 'top-0', label: 'N', side: 'top', slotOffset: left, role: 'N' },
+        { id: 'top-1', label: 'L1', side: 'top', slotOffset: right, role: 'L1' },
+        { id: 'bot-0', label: 'N', side: 'bottom', slotOffset: left, role: 'N' },
+        { id: 'bot-1', label: 'L1', side: 'bottom', slotOffset: right, role: 'L1' },
+      ];
+    }
     return [
       { id: 'top-0', label: 'L1', side: 'top', slotOffset: left, role: 'L1' },
       { id: 'top-1', label: 'N', side: 'top', slotOffset: right, role: 'N' },
@@ -151,6 +174,17 @@ export function getTerminalsForComponent(comp: PanelComponent): TerminalDef[] {
     ];
   }
   if (comp.poles === '3P') {
+    if (comp.catalogId === 'cat-mcb-schneider-nsx250n' || comp.series?.includes('NSX250')) {
+      const scale = comp.modules / 4;
+      return [
+        { id: 'top-0', label: '1', side: 'top', slotOffset: 0.72 * scale, role: 'L1' },
+        { id: 'top-1', label: '3', side: 'top', slotOffset: 2.0 * scale, role: 'L2' },
+        { id: 'top-2', label: '5', side: 'top', slotOffset: 3.28 * scale, role: 'L3' },
+        { id: 'bot-0', label: '2', side: 'bottom', slotOffset: 0.72 * scale, role: 'L1' },
+        { id: 'bot-1', label: '4', side: 'bottom', slotOffset: 2.0 * scale, role: 'L2' },
+        { id: 'bot-2', label: '6', side: 'bottom', slotOffset: 3.28 * scale, role: 'L3' },
+      ];
+    }
     if (comp.type === 'CONTACTOR') {
       const scale = comp.modules / 2;
       return [
@@ -197,6 +231,7 @@ function nodeKey(entityId: string, terminalId: string): string {
 export function solvePanelSimulation(project: PanelProject): SimulationResult {
   const issues: ValidationIssue[] = [];
   const { settings, components, busbars, wires } = project;
+  const cables = project.cables || [];
 
   // Build Union-Find / Adjacency graph of directly bridged electrical nodes
   const adjacency = new Map<string, Set<string>>();
@@ -221,6 +256,13 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     }
   }
 
+  // Register nodes for field cables (Cable In / Cable Out)
+  for (const cbl of cables) {
+    for (const core of getCableCoreTerminals(cbl)) {
+      ensureNode(nodeKey(cbl.id, core.id));
+    }
+  }
+
   // Connect wires
   for (const w of wires) {
     connectNodes(nodeKey(w.fromId, w.fromTerminal), nodeKey(w.toId, w.toTerminal));
@@ -229,16 +271,13 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
   // Internal pass-through connections inside closed switching/metering devices (power poles only)
   const passThroughDevice = (c: PanelComponent): boolean => {
     if (!c.isOn || c.tripped) return false;
-    if (c.type === 'BLANKING_PLATE' || c.type === 'SPD') return false;
-    if (c.type === 'DC_PSU' || c.type === 'LED_PSU') return false;
+    if (c.type === 'BLANKING_PLATE' || c.type === 'SPD' || c.type === 'TERMINAL_BLOCK') return false;
+    if (c.type === 'DC_PSU') return false;
     if (
       c.type === 'PLC_CPU' ||
       c.type === 'PLC_IO' ||
       c.type === 'MODBUS_GATEWAY' ||
       c.type === 'ETH_SWITCH' ||
-      c.type === 'SOLENOID_VALVE' ||
-      c.type === 'VACUUM_GRIPPER' ||
-      c.type === 'PROXIMITY_SENSOR' ||
       c.type === 'RELAY_INTERFACE' ||
       c.type === 'ESTOP_STATION' ||
       c.type === 'INDICATOR'
@@ -251,7 +290,13 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
   for (const c of components) {
     const terms = getTerminalsForComponent(c);
     for (const t of terms) ensureNode(nodeKey(c.id, t.id));
-    if (passThroughDevice(c)) {
+    if (c.type === 'TERMINAL_BLOCK' && c.isOn && !c.tripped) {
+      const tops = terms.filter((t) => t.side === 'top');
+      const bots = terms.filter((t) => t.side === 'bottom');
+      for (let i = 0; i < Math.min(tops.length, bots.length); i++) {
+        connectNodes(nodeKey(c.id, tops[i].id), nodeKey(c.id, bots[i].id));
+      }
+    } else if (passThroughDevice(c)) {
       const powerRoles = new Set(['L1', 'L2', 'L3', 'N']);
       const byRole = new Map<string, TerminalDef[]>();
       for (const t of terms) {
@@ -274,14 +319,34 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     potentialMap.get(k)!.add(p);
   };
 
+  // Seed Grid supply onto Cable In core terminals first
+  const cablesIn = cables.filter((c) => c.direction === 'in');
+  for (const cbl of cablesIn) {
+    for (const core of getCableCoreTerminals(cbl)) {
+      if (
+        core.role === 'L1' ||
+        core.role === 'L2' ||
+        core.role === 'L3' ||
+        core.role === 'N' ||
+        core.role === 'PE'
+      ) {
+        addPotential(nodeKey(cbl.id, core.id), core.role);
+      }
+    }
+  }
+
+  const cableInIds = new Set(cablesIn.map((c) => c.id));
+  const hasWiredCableIn = wires.some((w) => cableInIds.has(w.fromId) || cableInIds.has(w.toId));
+
   const rootDevices = components.filter(
-    (c) => !c.sourceId && c.type !== 'BLANKING_PLATE' && (c.type === 'MCB' || c.type === 'ISOLATOR' || c.type === 'RCD')
+    (c) => !c.sourceId && c.type !== 'BLANKING_PLATE' && (c.type === 'MCB' || c.type === 'ISOLATOR' || c.type === 'RCD' || c.type === 'ATS')
   );
   const primaryIncomer =
     rootDevices.sort((a, b) => a.positionMod - b.positionMod)[0] ||
     components.find((c) => c.type !== 'BLANKING_PLATE');
 
-  if (primaryIncomer) {
+  // If no incoming field cable feeds the panel yet, fallback-seed Grid origin directly on primaryIncomer
+  if (primaryIncomer && !hasWiredCableIn) {
     const terms = getTerminalsForComponent(primaryIncomer);
     const supplySide = primaryIncomer.supplyDirection === 'bottom' ? 'bottom' : 'top';
     const supplyTerms = terms.filter((t) => t.side === supplySide);
@@ -301,9 +366,10 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     }
     const isFedByComponent = wires.some((w) => {
       if (w.toId === bus.id) {
-        return components.some((c) => c.id === w.fromId);
+        return components.some((c) => c.id === w.fromId) || cableInIds.has(w.fromId);
       }
       if (w.fromId === bus.id) {
+        if (cableInIds.has(w.toId)) return true;
         const comp = components.find((c) => c.id === w.toId);
         if (!comp) return false;
         const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
@@ -316,7 +382,7 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
 
     if (bus.kind === 'L1' || bus.kind === 'L2' || bus.kind === 'L3' || bus.kind === 'L') {
       const isDownstreamDistributionBus = bus.id.startsWith('bus-dist-') || isFedByComponent;
-      if (!isDownstreamDistributionBus) {
+      if (!isDownstreamDistributionBus && !hasWiredCableIn) {
         if (bus.kind === 'L1' || bus.label === 'L1') addPotential(nodeKey(bus.id, 'pin-0'), 'L1');
         if (bus.kind === 'L2' || bus.label === 'L2') addPotential(nodeKey(bus.id, 'pin-0'), 'L2');
         if (bus.kind === 'L3' || bus.label === 'L3') addPotential(nodeKey(bus.id, 'pin-0'), 'L3');
@@ -334,13 +400,18 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     }
   }
 
-  // If primaryIncomer is 1P (no N terminal), seed incoming Neutral on the first N busbar
+  // If primaryIncomer is 1P/3P (no N terminal) and no Cable In wired N yet, seed incoming Neutral on main N busbar
   const incomerHasN = primaryIncomer
     ? getTerminalsForComponent(primaryIncomer).some(
         (t) => t.side === (primaryIncomer.supplyDirection === 'bottom' ? 'bottom' : 'top') && t.role === 'N'
       )
     : false;
-  if (!incomerHasN) {
+  const nBusFedByCableIn = wires.some(
+    (w) =>
+      (cableInIds.has(w.fromId) && busbars.some((b) => b.id === w.toId && b.kind === 'N')) ||
+      (cableInIds.has(w.toId) && busbars.some((b) => b.id === w.fromId && b.kind === 'N'))
+  );
+  if (!incomerHasN && !nBusFedByCableIn) {
     const mainNBus = busbars.find((b) => b.kind === 'N');
     if (mainNBus && mainNBus.terminalsCount > 0) {
       addPotential(nodeKey(mainNBus.id, 'pin-0'), 'N');
@@ -373,7 +444,7 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
   // Check DC Power Supplies (230VAC L1+N -> 24VDC +24V / 0V across all output terminals)
   let plcPowerOk = false;
   for (const c of components) {
-    if (c.type === 'DC_PSU' || c.type === 'LED_PSU') {
+    if (c.type === 'DC_PSU') {
       const terms = getTerminalsForComponent(c);
       const lTerm = terms.find((t) => t.role === 'L1');
       const nTerm = terms.find((t) => t.role === 'N');
@@ -489,9 +560,9 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
 
   propagate();
 
-  // Validate sensors & solenoid valves have complete 0V / +24V circuits
+  // Validate interface relays have complete 0V / +24V circuits
   for (const c of components) {
-    if (c.type === 'SOLENOID_VALVE' || c.type === 'VACUUM_GRIPPER' || c.type === 'RELAY_INTERFACE') {
+    if (c.type === 'RELAY_INTERFACE') {
       const a1Wired = wires.some(
         (w) =>
           (w.fromId === c.id && w.fromTerminal === 'top-0') ||
@@ -503,27 +574,9 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
           id: `coil-no-return-${c.id}`,
           severity: 'critical',
           category: 'SIGNAL',
-          title: `Actuator «${c.name}» missing 0V return`,
-          description: `Control signal is wired to ${c.name}, but terminal 0V (A2) has no continuity back to the 24VDC PSU negative bus.`,
+          title: `Relay «${c.name}» missing 0V return`,
+          description: `Control signal is wired to ${c.name}, but coil A2/0V has no continuity back to the 24VDC PSU negative bus.`,
           clause: 'IEC 60204-1',
-          componentId: c.id,
-        });
-      }
-    }
-    if (c.type === 'PROXIMITY_SENSOR') {
-      const has24 = potentialMap.get(nodeKey(c.id, 'top-0'))?.has('DC24') ?? false;
-      const outWired = wires.some(
-        (w) =>
-          (w.fromId === c.id && w.fromTerminal === 'bot-0') ||
-          (w.toId === c.id && w.toTerminal === 'bot-0')
-      );
-      if (outWired && !has24) {
-        issues.push({
-          id: `sensor-no-24v-${c.id}`,
-          severity: 'warning',
-          category: 'SIGNAL',
-          title: `Sensor «${c.name}» unpowered`,
-          description: `Sensor output is wired to PLC DI, but +24V supply terminal has no energized 24VDC feed.`,
           componentId: c.id,
         });
       }
@@ -567,6 +620,7 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     let hasPhaseSupply = false;
     let hasNeutral = false;
     let hasDc24 = false;
+    let hasSignalHigh = false;
 
     for (const t of terms) {
       const k = nodeKey(c.id, t.id);
@@ -608,6 +662,7 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
         potential = 'SIGNAL_HIGH';
         voltageV = 24;
         energized = true;
+        hasSignalHigh = true;
       } else if (pots?.has('N')) {
         potential = 'N';
         hasNeutral = true;
@@ -629,16 +684,17 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     const isDcDevice =
       c.type === 'MODBUS_GATEWAY' ||
       c.type === 'ETH_SWITCH' ||
-      c.type === 'SOLENOID_VALVE' ||
-      c.type === 'VACUUM_GRIPPER' ||
-      c.type === 'PROXIMITY_SENSOR' ||
       c.type === 'ESTOP_STATION' ||
       (c.poles === '24VDC' && !terms.some((t) => t.role === 'L1'));
     const supplyOk =
       c.type === 'BLANKING_PLATE'
         ? false
-        : c.type === 'DC_PSU' || c.type === 'LED_PSU'
+        : c.type === 'DC_PSU'
         ? hasPhaseSupply && hasNeutral
+        : c.type === 'INDICATOR'
+        ? hasPhaseSupply || hasDc24 || hasSignalHigh
+        : c.type === 'TERMINAL_BLOCK'
+        ? hasPhaseSupply || hasDc24 || hasSignalHigh
         : c.type === 'PLC_CPU' && terms.some((t) => t.role === 'L1')
         ? hasAcPower
         : isDcDevice
@@ -842,6 +898,134 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     }
   }
 
+  // Required Busbar, Ducting & Unwired Equipment Checks
+  const activeComps = components.filter((c) => c.type !== 'BLANKING_PLATE');
+  if (activeComps.length > 0) {
+    const hasPeBus = busbars.some((b) => b.kind === 'PE');
+    if (!hasPeBus) {
+      issues.push({
+        id: 'missing-busbar-pe',
+        severity: 'warning',
+        category: 'COMPLIANCE',
+        title: 'Missing Protective Earth (PE) Busbar',
+        description:
+          'Panel has active electrical equipment but no PE grounding terminal bar. Add a PE busbar for protective bonding and SPD/field cable earth termination.',
+        clause: 'IEC 60364-5-54',
+      });
+    }
+
+    const needsNeutralBus =
+      activeComps.some(
+        (c) =>
+          getTerminalsForComponent(c).some((t) => t.role === 'N') ||
+          c.poles === '1P' ||
+          c.poles === '2P' ||
+          c.poles === '4P' ||
+          c.type === 'DC_PSU' ||
+          c.type === 'CONTACTOR' ||
+          c.type === 'INDICATOR'
+      ) || cables.some((cbl) => cbl.cores >= 2);
+    const hasNBus = busbars.some((b) => b.kind === 'N');
+    if (needsNeutralBus && !hasNBus) {
+      issues.push({
+        id: 'missing-busbar-n',
+        severity: 'warning',
+        category: 'COMPLIANCE',
+        title: 'Missing Neutral (N) Busbar',
+        description:
+          'Panel circuits require a Neutral distribution block (N) for 230V loads, RCDs, meters, or outgoing NYM/NYFGBY neutral cores.',
+        clause: 'IEC 61439-1',
+      });
+    }
+
+    const has3pHardware =
+      settings.phases === 3 ||
+      activeComps.some((c) => c.poles === '3P' || c.poles === '4P');
+    const branchBreakerCount = activeComps.filter(
+      (c) =>
+        (c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD' || c.type === 'FUSE') &&
+        c.poles !== '3P' &&
+        c.poles !== '4P'
+    ).length;
+    if (has3pHardware && branchBreakerCount >= 2) {
+      const hasL1 = busbars.some((b) => b.kind === 'L1' || (b.kind === 'L' && b.label === 'L1'));
+      const hasL2 = busbars.some((b) => b.kind === 'L2' || (b.kind === 'L' && b.label === 'L2'));
+      const hasL3 = busbars.some((b) => b.kind === 'L3' || (b.kind === 'L' && b.label === 'L3'));
+      const missingPhases = [
+        !hasL1 ? 'L1' : null,
+        !hasL2 ? 'L2' : null,
+        !hasL3 ? 'L3' : null,
+      ].filter(Boolean);
+      if (missingPhases.length > 0) {
+        issues.push({
+          id: 'missing-busbar-phases',
+          severity: 'warning',
+          category: 'COMPLIANCE',
+          title: `Missing 3-Phase Distribution Busbar (${missingPhases.join(', ')})`,
+          description: `3-phase distribution panel with ${branchBreakerCount} branch breakers is missing ${missingPhases.join('/')} busbar(s) for balanced phase distribution.`,
+          clause: 'IEC 61439-1',
+        });
+      }
+    }
+
+    const needsDcBus = activeComps.some(
+      (c) =>
+        c.type === 'DC_PSU' ||
+        c.type === 'MODBUS_GATEWAY' ||
+        c.type === 'ETH_SWITCH' ||
+        c.type === 'ESTOP_STATION' ||
+        (c.type === 'PLC_CPU' && !getTerminalsForComponent(c).some((t) => t.role === 'L1'))
+    );
+    if (needsDcBus) {
+      const has24P = busbars.some((b) => b.kind === 'DC24_PLUS');
+      const has24M = busbars.some((b) => b.kind === 'DC24_MINUS');
+      if (!has24P || !has24M) {
+        const missingDc = [!has24P ? '+24V' : null, !has24M ? '0V' : null].filter(Boolean);
+        issues.push({
+          id: 'missing-busbar-dc',
+          severity: 'warning',
+          category: 'SIGNAL',
+          title: `Missing 24VDC Control Busbar (${missingDc.join(', ')})`,
+          description: `24VDC automation equipment requires ${missingDc.join(' and ')} distribution busbar(s) for clean control power branching.`,
+          clause: 'IEC 60204-1',
+        });
+      }
+    }
+
+    if ((project.ducts || []).length === 0) {
+      issues.push({
+        id: 'missing-ducting',
+        severity: 'info',
+        category: 'COMPLIANCE',
+        title: 'Missing 3.5cm Slotted Wiring Ducts',
+        description:
+          'No PVC wiring ducts/trunking channels are placed inside the enclosure. Run Auto-Route to generate perimeter and inter-rail trunking.',
+        clause: 'IEC 61439-1',
+      });
+    }
+
+    const unwiredComps = activeComps.filter(
+      (c) =>
+        getTerminalsForComponent(c).length > 0 &&
+        !wires.some((w) => w.fromId === c.id || w.toId === c.id)
+    );
+    if (unwiredComps.length > 0) {
+      const preview = unwiredComps
+        .slice(0, 3)
+        .map((c) => c.name)
+        .join(', ');
+      issues.push({
+        id: 'unwired-components',
+        severity: 'warning',
+        category: 'COMPLIANCE',
+        title: `${unwiredComps.length} component(s) have no wiring`,
+        description: `Unwired device(s): ${preview}${unwiredComps.length > 3 ? ` +${unwiredComps.length - 3} more` : ''}. Run Auto-Route or Auto-Fix to complete internal connections.`,
+        clause: 'IEC 60364-5-52',
+        componentId: unwiredComps[0].id,
+      });
+    }
+  }
+
   // Enclosure active panel area boundary enforcement audit
   const boundaryOverflows = checkPanelBoundaryOverflows(project);
   for (const ov of boundaryOverflows) {
@@ -854,6 +1038,96 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
       clause: 'IEC 61439-1',
       componentId: ov.entityKind === 'component' ? ov.id : undefined,
     });
+  }
+
+  // Evaluate Field Cable states (Cable In / Cable Out) & ampacity compliance
+  const cableStates: Record<string, { energized: boolean; terminals: Record<string, TerminalElectricalState> }> = {};
+  for (const cbl of cables) {
+    const cores = getCableCoreTerminals(cbl);
+    const termStates: Record<string, TerminalElectricalState> = {};
+    let cableEnergized = false;
+    let liveCoresCount = 0;
+    let wiredLiveCoresCount = 0;
+
+    for (const core of cores) {
+      const k = nodeKey(cbl.id, core.id);
+      const pots = potentialMap.get(k);
+      const faulted = faultedNodes.has(k);
+      let potential: TerminalElectricalState['potential'] = 'FLOAT';
+      let voltageV = 0;
+      let energized = false;
+
+      if (pots?.has('L1')) {
+        potential = 'L1';
+        voltageV = u0;
+        energized = true;
+      } else if (pots?.has('L2')) {
+        potential = 'L2';
+        voltageV = u0;
+        energized = true;
+      } else if (pots?.has('L3')) {
+        potential = 'L3';
+        voltageV = u0;
+        energized = true;
+      } else if (pots?.has('SIGNAL_HIGH')) {
+        potential = 'SIGNAL_HIGH';
+        voltageV = 24;
+        energized = true;
+      } else if (pots?.has('N')) {
+        potential = 'N';
+      } else if (pots?.has('PE')) {
+        potential = 'PE';
+      }
+
+      if (energized) cableEnergized = true;
+      termStates[core.id] = { energized, potential, voltageV, faulted };
+
+      if (core.role === 'L1' || core.role === 'L2' || core.role === 'L3') {
+        liveCoresCount++;
+        const isWired = wires.some(
+          (w) =>
+            (w.fromId === cbl.id && w.fromTerminal === core.id) ||
+            (w.toId === cbl.id && w.toTerminal === core.id)
+        );
+        if (isWired) wiredLiveCoresCount++;
+      }
+    }
+
+    cableStates[cbl.id] = { energized: cableEnergized, terminals: termStates };
+
+    if (liveCoresCount > 0 && wiredLiveCoresCount === 0) {
+      issues.push({
+        id: `cable-unwired-${cbl.id}`,
+        severity: 'warning',
+        category: 'COMPLIANCE',
+        title: `Field cable «${cbl.label} (${cbl.cableType})» is not wired`,
+        description: `${cbl.direction === 'in' ? 'Incoming feeder' : 'Outgoing field'} cable cores have no wire termination inside the enclosure.`,
+        clause: 'IEC 60364-5-52',
+      });
+    }
+
+    if (cbl.direction === 'out' && cbl.targetEntityId && cbl.crossSectionMm2 > 0) {
+      const targetComp = components.find((comp) => comp.id === cbl.targetEntityId);
+      if (targetComp && targetComp.ratingA > 0) {
+        const ampProbe: PanelComponent = {
+          ...targetComp,
+          cableCrossSectionMm2: cbl.crossSectionMm2,
+          cableInstallMethod: cbl.installMethod === 'underground' ? 'conduit' : cbl.installMethod,
+        };
+        const cblAmp = getCableMaxAmpacity(ampProbe, settings.ambientTempC, settings.groupingFactor);
+        if (cblAmp > 0 && targetComp.ratingA > cblAmp) {
+          issues.push({
+            id: `field-cable-overheat-${cbl.id}`,
+            severity: 'critical',
+            category: 'SAFETY',
+            title: `Outgoing cable «${cbl.label} (${cbl.cableType} ${cbl.cores}×${cbl.crossSectionMm2}mm²)» undersized`,
+            description: `Cable ampacity (${cblAmp}A) is below ${targetComp.name} rating (${targetComp.ratingA}A). Increase cable mm² or lower breaker rating.`,
+            clause: 'IEC 60364-4-43',
+            componentId: targetComp.id,
+          });
+        }
+      }
+    }
   }
 
   const criticalCount = issues.filter((i) => i.severity === 'critical').length;
@@ -869,6 +1143,7 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     totalCurrentA,
     panelUtilizationPct,
     componentStates,
+    cableStates,
     energizedWireIds,
     faultedWireIds,
     plcPowerOk,

@@ -13,7 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import { BRAND_META } from '../data/catalog.ts';
-import { MAX_PANEL_HEIGHT_MM, MAX_PANEL_WIDTH_MM, MIN_PANEL_HEIGHT_MM, MIN_PANEL_WIDTH_MM } from '../engine/antiOverlap.ts';
+import {
+  isPanelDoorMounted,
+  MAX_PANEL_HEIGHT_MM,
+  MAX_PANEL_WIDTH_MM,
+  MIN_PANEL_HEIGHT_MM,
+  MIN_PANEL_WIDTH_MM,
+} from '../engine/antiOverlap.ts';
 import {
   computeWizardLimits,
   ENCLOSURE_SIZES,
@@ -88,8 +94,8 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   }, [selectableCatalog, search, catFilter]);
 
   const enclosureLimits = useMemo(
-    () => computeWizardLimits(panelWidthMm, panelHeightMm),
-    [panelWidthMm, panelHeightMm]
+    () => computeWizardLimits(panelWidthMm, panelHeightMm, phases),
+    [panelWidthMm, panelHeightMm, phases]
   );
 
   const wizardConfig: WizardConfig = useMemo(
@@ -140,14 +146,20 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
   if (!open) return null;
 
   const totalSelectedCount = Object.values(qtyMap).reduce((a, b) => a + b, 0);
-  const totalUsedModules = previewProject.components.reduce((a, c) => a + c.modules, 0);
+  const totalUsedModules = previewProject.components
+    .filter((c) => !isPanelDoorMounted(c))
+    .reduce((a, c) => a + c.modules, 0);
+  const previewCables = previewProject.cables || [];
+  const topGlandCables = previewCables.filter((c) => c.entrySide === 'top');
+  const bottomGlandCables = previewCables.filter((c) => c.entrySide === 'bottom');
   const effectiveRailCount = Math.min(railCount, enclosureLimits.maxRails);
   const effectiveModsPerRail = Math.min(modulesPerRail, enclosureLimits.maxModulesPerRail);
   const requestedCapacity = effectiveRailCount * effectiveModsPerRail;
   const dimsOverflow =
     railCount > enclosureLimits.maxRails ||
     modulesPerRail > enclosureLimits.maxModulesPerRail ||
-    previewReport.overflowedItemsCount > 0;
+    previewReport.overflowedItemsCount > 0 ||
+    previewReport.verticalOverflow;
 
   const setItemQty = (catalogId: string, nextQty: number) => {
     const clean = Math.max(0, Math.min(48, Math.floor(nextQty) || 0));
@@ -194,8 +206,10 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
       'cat-plc-mitsubishi-fx5u-32mr': 1,
       'cat-moxa-mb3170': 1,
       'cat-moxa-eds305': 1,
-      'cat-proximity-sensor': 2,
-      'cat-solenoid-valve': 1,
+      'cat-terminal-block-io': 1,
+      'cat-relay-interface': 1,
+      'cat-cable-in': 1,
+      'cat-cable-out': 2,
     });
   };
 
@@ -212,8 +226,10 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
     const targetH = Math.max(panelHeightMm, previewReport.requiredHeightMm);
     setPanelWidthMm(targetW);
     setPanelHeightMm(targetH);
-    const nextLimits = computeWizardLimits(targetW, targetH);
-    setRailCount((r) => Math.min(nextLimits.maxRails, Math.max(r, Math.ceil(totalUsedModules / Math.max(1, modulesPerRail)))));
+    const nextLimits = computeWizardLimits(targetW, targetH, phases);
+    setRailCount((r) =>
+      Math.min(nextLimits.maxRails, Math.max(r, Math.ceil(totalUsedModules / Math.max(1, modulesPerRail))))
+    );
   };
 
   const handleConfirm = () => {
@@ -358,7 +374,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                         onChange={(e) => {
                           const w = Math.max(MIN_PANEL_WIDTH_MM, Math.min(MAX_PANEL_WIDTH_MM, Number(e.target.value) || 480));
                           setPanelWidthMm(w);
-                          const lim = computeWizardLimits(w, panelHeightMm);
+                          const lim = computeWizardLimits(w, panelHeightMm, phases);
                           setModulesPerRail((m) => Math.min(m, lim.maxModulesPerRail));
                         }}
                         className="w-full font-mono-tabular bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 outline-none"
@@ -377,7 +393,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                         onChange={(e) => {
                           const h = Math.max(MIN_PANEL_HEIGHT_MM, Math.min(MAX_PANEL_HEIGHT_MM, Number(e.target.value) || 360));
                           setPanelHeightMm(h);
-                          const lim = computeWizardLimits(panelWidthMm, h);
+                          const lim = computeWizardLimits(panelWidthMm, h, phases);
                           setRailCount((r) => Math.min(r, lim.maxRails));
                         }}
                         className="w-full font-mono-tabular bg-white dark:bg-[#151F32] border border-[#D4DFED] dark:border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 outline-none"
@@ -642,8 +658,22 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                             <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
                               {item.name}
                             </span>
-                            <span className="text-[10px] font-mono-tabular px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0">
-                              {item.defaultModules}m
+                            <span
+                              className={`text-[10px] font-mono-tabular px-1.5 py-0.2 rounded shrink-0 ${
+                                item.type === 'CABLE_IN' || item.type === 'CABLE_OUT'
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  : item.defaultMountType === 'panel_door'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {item.type === 'CABLE_IN'
+                                ? 'Bottom Gland'
+                                : item.type === 'CABLE_OUT'
+                                ? 'Top/Bot Gland'
+                                : item.defaultMountType === 'panel_door'
+                                ? 'Door Ø22'
+                                : `${item.defaultModules}m`}
                             </span>
                           </div>
                           <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
@@ -727,9 +757,10 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                       <span className="flex items-center gap-1.5">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          {previewReport.overflowedItemsCount > 0
-                            ? `${previewReport.overflowedItemsCount} component(s) exceed active panel (${panelWidthMm}×${panelHeightMm}mm).`
-                            : `Rail configuration exceeds active panel (${panelWidthMm}×${panelHeightMm}mm).`}
+                          {previewReport.overflowReason ||
+                            (previewReport.overflowedItemsCount > 0
+                              ? `${previewReport.overflowedItemsCount} component(s) exceed active panel (${panelWidthMm}×${panelHeightMm}mm).`
+                              : `Rail configuration exceeds active panel (${panelWidthMm}×${panelHeightMm}mm).`)}
                         </span>
                       </span>
                       <button
@@ -742,10 +773,36 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                     </div>
                   )}
 
-                  {/* Per-Rail Visual Schematic Preview */}
-                  <div className="space-y-2.5 max-h-[250px] overflow-y-auto dark-scroll pr-1">
+                  {/* Per-Rail Visual Schematic Preview + Enclosure Glands */}
+                  <div className="space-y-2.5 max-h-[260px] overflow-y-auto dark-scroll pr-1">
+                    {topGlandCables.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="font-semibold text-amber-700 dark:text-amber-300">
+                            Top Enclosure Glands (Field Cables)
+                          </span>
+                          <span className="font-mono-tabular text-slate-400">
+                            {topGlandCables.length} cable{topGlandCables.length > 1 ? 's' : ''}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1 p-1.5 rounded bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40">
+                          {topGlandCables.map((cbl) => (
+                            <span
+                              key={cbl.id}
+                              title={`${cbl.label} (${cbl.cableType} ${cbl.cores}×${cbl.crossSectionMm2}mm²)`}
+                              className="px-1.5 py-0.5 rounded text-[9.5px] font-mono-tabular font-semibold bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200"
+                            >
+                              ↑ {cbl.label} · {cbl.phaseAssignment || 'L1'}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {previewProject.rails.map((rail) => {
-                      const railComps = previewProject.components.filter((c) => c.railId === rail.id);
+                      const railComps = previewProject.components.filter(
+                        (c) => !isPanelDoorMounted(c) && c.railId === rail.id
+                      );
                       const used = railComps.reduce((a, c) => a + c.modules, 0);
                       return (
                         <div key={rail.id} className="space-y-1">
@@ -764,7 +821,7 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                               railComps.map((c) => {
                                 const widthPct = (c.modules / rail.modulesCapacity) * 100;
                                 const isPlc = c.type === 'PLC_CPU' || c.type === 'MODBUS_GATEWAY' || c.type === 'ETH_SWITCH';
-                                const isPsu = c.type === 'DC_PSU' || c.type === 'LED_PSU';
+                                const isPsu = c.type === 'DC_PSU';
                                 return (
                                   <div
                                     key={c.id}
@@ -787,15 +844,45 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                         </div>
                       );
                     })}
+
+                    {bottomGlandCables.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="font-semibold text-sky-700 dark:text-sky-300">
+                            Bottom Enclosure Glands (Supply / Field)
+                          </span>
+                          <span className="font-mono-tabular text-slate-400">
+                            {bottomGlandCables.length} cable{bottomGlandCables.length > 1 ? 's' : ''}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1 p-1.5 rounded bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/40">
+                          {bottomGlandCables.map((cbl) => (
+                            <span
+                              key={cbl.id}
+                              title={`${cbl.label} (${cbl.cableType} ${cbl.cores}×${cbl.crossSectionMm2}mm²)`}
+                              className="px-1.5 py-0.5 rounded text-[9.5px] font-mono-tabular font-semibold bg-white dark:bg-slate-800 border border-sky-300 dark:border-sky-700 text-sky-800 dark:text-sky-200"
+                            >
+                              ↓ {cbl.label} · {cbl.cableType}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Generated Summary Chips */}
-                  <div className="pt-2.5 border-t border-[#E6EDF7] dark:border-slate-800 grid grid-cols-3 gap-2 text-center">
+                  <div className="pt-2.5 border-t border-[#E6EDF7] dark:border-slate-800 grid grid-cols-4 gap-1.5 text-center">
                     <div className="p-2 rounded bg-[#F3F6FB] dark:bg-[#0B1120]">
                       <div className="text-sm font-bold font-mono-tabular text-slate-800 dark:text-slate-100">
                         {previewProject.components.length}
                       </div>
-                      <div className="text-[10px] text-slate-500">Devices</div>
+                      <div className="text-[10px] text-slate-500">DIN / Door</div>
+                    </div>
+                    <div className="p-2 rounded bg-[#F3F6FB] dark:bg-[#0B1120]">
+                      <div className="text-sm font-bold font-mono-tabular text-amber-700 dark:text-amber-400">
+                        {previewCables.length}
+                      </div>
+                      <div className="text-[10px] text-slate-500">Gland Cables</div>
                     </div>
                     <div className="p-2 rounded bg-[#F3F6FB] dark:bg-[#0B1120]">
                       <div className="text-sm font-bold font-mono-tabular text-indigo-700 dark:text-blue-400 flex items-center justify-center gap-1">
@@ -846,7 +933,9 @@ export const ProjectWizardModal: React.FC<ProjectWizardModalProps> = ({
                 className="px-4 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-white flex items-center gap-1.5 shadow-xs"
               >
                 <Check className="w-3.5 h-3.5" />
-                Generate Panel ({previewProject.components.length} Devices · {panelWidthMm}×{panelHeightMm}mm)
+                Generate Panel ({previewProject.components.length} Devices
+                {previewCables.length > 0 ? ` · ${previewCables.length} Cables` : ''} · {panelWidthMm}×
+                {panelHeightMm}mm)
               </button>
             )}
           </div>

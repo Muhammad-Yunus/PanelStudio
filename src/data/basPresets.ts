@@ -40,6 +40,7 @@ function buildBasHighscopePreset(): PanelProject {
       railId: 'rail-1',
       positionMod: i,
       modules: 1,
+      heightPx: 164,
       poles: '1P',
       name: `Meter 1P #${String(i + 1).padStart(2, '0')}`,
       ratingA: 45,
@@ -59,8 +60,8 @@ function buildBasHighscopePreset(): PanelProject {
       plcAddress: `MB-${i + 1}`,
     });
 
-    pushWire(phaseBusId, `pin-${Math.floor(i / 3) % 18}`, id, 'bot-lin', phaseType, 2.5);
-    pushWire('bus-bas-n', `pin-${i % 38}`, id, 'top-n1', 'N', 2.5);
+    pushWire(phaseBusId, `pin-${Math.floor(i / 3) % 18}`, id, 'top-lin', phaseType, 2.5);
+    pushWire('bus-bas-n', `pin-${i % 38}`, id, 'bot-n1', 'N', 2.5);
   }
 
   // Rail 2 Left: 13 x Contactor 1P CHINT NCH8 (Lighting & BAS Load Control)
@@ -99,7 +100,7 @@ function buildBasHighscopePreset(): PanelProject {
       plcAddress: `Y${i % 7}`,
     });
 
-    pushWire(meterId, 'bot-lout', id, 'top-0', phaseType, 1.5);
+    pushWire(meterId, 'top-lout', id, 'top-0', phaseType, 1.5);
     pushWire(id, 'bot-1', 'bus-bas-n', `pin-${(26 + i) % 38}`, 'N', 1.5);
   }
 
@@ -121,6 +122,7 @@ function buildBasHighscopePreset(): PanelProject {
       railId: 'rail-2',
       positionMod: 18 + i,
       modules: 1,
+      heightPx: 164,
       poles: '1P',
       name: `Meter 1P #${idx + 1}`,
       ratingA: 45,
@@ -140,8 +142,8 @@ function buildBasHighscopePreset(): PanelProject {
       plcAddress: `MB-${idx + 1}`,
     });
 
-    pushWire(phaseBusId, `pin-${10 + (i % 8)}`, id, 'bot-lin', phaseType, 2.5);
-    pushWire('bus-bas-n', `pin-${(30 + i) % 38}`, id, 'top-n1', 'N', 2.5);
+    pushWire(phaseBusId, `pin-${10 + (i % 8)}`, id, 'top-lin', phaseType, 2.5);
+    pushWire('bus-bas-n', `pin-${(30 + i) % 38}`, id, 'bot-n1', 'N', 2.5);
   }
 
   // Rail 3: MCB 1P + PSU 24V NDR-240 + ETH SWITCH 5P + MODBUS GATEWAY + PLC FX5U-64MR-ES
@@ -184,6 +186,7 @@ function buildBasHighscopePreset(): PanelProject {
       railId: 'rail-3',
       positionMod: 1.5,
       modules: 3.5,
+      heightPx: 192,
       poles: '24VDC',
       name: 'PSU 24V NDR-240',
       ratingA: 10,
@@ -211,7 +214,8 @@ function buildBasHighscopePreset(): PanelProject {
       sku: 'EDS-305',
       railId: 'rail-3',
       positionMod: 10.5,
-      modules: 2,
+      modules: 3,
+      heightPx: 192,
       poles: '24VDC',
       name: 'ETH Switch 5P',
       ratingA: 1,
@@ -238,8 +242,9 @@ function buildBasHighscopePreset(): PanelProject {
       series: 'MGate MB3170',
       sku: 'MB3170',
       railId: 'rail-3',
-      positionMod: 13,
-      modules: 2,
+      positionMod: 13.5,
+      modules: 1.5,
+      heightPx: 192,
       poles: '24VDC',
       name: 'Modbus Gateway',
       ratingA: 1,
@@ -290,17 +295,17 @@ function buildBasHighscopePreset(): PanelProject {
 
   // Control MCB, PSU, PLC, and MOXA power & signal wiring
   pushWire('bus-bas-l1', 'pin-17', 'bas-mcb-ctrl', 'top-0', 'L1', 2.5);
-  pushWire('bas-mcb-ctrl', 'bot-0', 'bas-psu', 'bot-0', 'L1', 2.5);
+  pushWire('bas-mcb-ctrl', 'bot-0', 'bas-psu', 'bot-2', 'L1', 2.5);
   pushWire('bus-bas-n', 'pin-38', 'bas-psu', 'bot-1', 'N', 2.5);
-  pushWire('bas-psu', 'bot-2', 'bus-bas-pe', 'pin-0', 'PE', 2.5);
+  pushWire('bas-psu', 'bot-0', 'bus-bas-pe', 'pin-0', 'PE', 2.5);
 
   pushWire('bas-mcb-ctrl', 'bot-0', 'bas-plc', 'top-0', 'L1', 1.5);
   pushWire('bus-bas-n', 'pin-39', 'bas-plc', 'top-1', 'N', 1.5);
   pushWire('bas-plc', 'top-2', 'bus-bas-pe', 'pin-1', 'PE', 1.5);
 
   // 24VDC Distribution & COM
-  pushWire('bas-psu', 'top-0', 'bus-bas-24p', 'pin-0', 'DC24', 2.5);
-  pushWire('bas-psu', 'top-2', 'bus-bas-24m', 'pin-0', 'DC0', 2.5);
+  pushWire('bas-psu', 'top-2', 'bus-bas-24p', 'pin-0', 'DC24', 2.5);
+  pushWire('bas-psu', 'top-0', 'bus-bas-24m', 'pin-0', 'DC0', 2.5);
   pushWire('bus-bas-24p', 'pin-1', 'bas-plc', 'bot-0', 'DC24', 1.5);
   pushWire('bus-bas-24p', 'pin-2', 'bas-eth', 'top-0', 'DC24', 0.75);
   pushWire('bas-eth', 'top-1', 'bus-bas-24m', 'pin-1', 'DC0', 0.75);
@@ -495,6 +500,7 @@ function buildPanelUtamaPreset(): PanelProject {
       railId: 'rail-2',
       positionMod: 1,
       modules: 1,
+      heightPx: 164,
       poles: '1P',
       name: 'Meter 1P L1',
       ratingA: 45,
@@ -523,6 +529,7 @@ function buildPanelUtamaPreset(): PanelProject {
       railId: 'rail-2',
       positionMod: 2.5,
       modules: 1,
+      heightPx: 164,
       poles: '1P',
       name: 'Meter 1P L2',
       ratingA: 45,
@@ -551,6 +558,7 @@ function buildPanelUtamaPreset(): PanelProject {
       railId: 'rail-2',
       positionMod: 4,
       modules: 1,
+      heightPx: 164,
       poles: '1P',
       name: 'Meter 1P L3',
       ratingA: 45,
@@ -579,6 +587,7 @@ function buildPanelUtamaPreset(): PanelProject {
       railId: 'rail-2',
       positionMod: 8.5,
       modules: 5,
+      heightPx: 164,
       poles: '4P',
       name: 'Power Meter 3P iEM3255',
       ratingA: 63,
@@ -720,7 +729,8 @@ function buildPanelUtamaPreset(): PanelProject {
       sku: 'MB3170',
       railId: 'rail-3',
       positionMod: 14.5,
-      modules: 2,
+      modules: 1.5,
+      heightPx: 192,
       poles: '24VDC',
       name: 'Modbus Gateway',
       ratingA: 1,
@@ -749,6 +759,7 @@ function buildPanelUtamaPreset(): PanelProject {
       railId: 'rail-3',
       positionMod: 17,
       modules: 3.5,
+      heightPx: 192,
       poles: '24VDC',
       name: 'PSU 24V NDR-240',
       ratingA: 10,
@@ -805,12 +816,12 @@ function buildPanelUtamaPreset(): PanelProject {
     { id: 'uw-4', fromId: 'bus-ut-l1', fromTerminal: 'pin-14', toId: 'ut-mcb-ctrl', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 2.5 },
 
     // Rail 1 MCBs -> Rail 2 Meter 1P x 3 + Neutral
-    { id: 'uw-5', fromId: 'ut-mcb-l1', fromTerminal: 'bot-0', toId: 'ut-mtr-l1', toTerminal: 'bot-lin', wireType: 'L1', crossSectionMm2: 4 },
-    { id: 'uw-6', fromId: 'ut-mcb-l2', fromTerminal: 'bot-0', toId: 'ut-mtr-l2', toTerminal: 'bot-lin', wireType: 'L2', crossSectionMm2: 4 },
-    { id: 'uw-7', fromId: 'ut-mcb-l3', fromTerminal: 'bot-0', toId: 'ut-mtr-l3', toTerminal: 'bot-lin', wireType: 'L3', crossSectionMm2: 4 },
-    { id: 'uw-8', fromId: 'bus-ut-n', fromTerminal: 'pin-4', toId: 'ut-mtr-l1', toTerminal: 'top-n1', wireType: 'N', crossSectionMm2: 2.5 },
-    { id: 'uw-9', fromId: 'bus-ut-n', fromTerminal: 'pin-5', toId: 'ut-mtr-l2', toTerminal: 'top-n1', wireType: 'N', crossSectionMm2: 2.5 },
-    { id: 'uw-10', fromId: 'bus-ut-n', fromTerminal: 'pin-6', toId: 'ut-mtr-l3', toTerminal: 'top-n1', wireType: 'N', crossSectionMm2: 2.5 },
+    { id: 'uw-5', fromId: 'ut-mcb-l1', fromTerminal: 'bot-0', toId: 'ut-mtr-l1', toTerminal: 'top-lin', wireType: 'L1', crossSectionMm2: 4 },
+    { id: 'uw-6', fromId: 'ut-mcb-l2', fromTerminal: 'bot-0', toId: 'ut-mtr-l2', toTerminal: 'top-lin', wireType: 'L2', crossSectionMm2: 4 },
+    { id: 'uw-7', fromId: 'ut-mcb-l3', fromTerminal: 'bot-0', toId: 'ut-mtr-l3', toTerminal: 'top-lin', wireType: 'L3', crossSectionMm2: 4 },
+    { id: 'uw-8', fromId: 'bus-ut-n', fromTerminal: 'pin-4', toId: 'ut-mtr-l1', toTerminal: 'bot-n1', wireType: 'N', crossSectionMm2: 2.5 },
+    { id: 'uw-9', fromId: 'bus-ut-n', fromTerminal: 'pin-5', toId: 'ut-mtr-l2', toTerminal: 'bot-n1', wireType: 'N', crossSectionMm2: 2.5 },
+    { id: 'uw-10', fromId: 'bus-ut-n', fromTerminal: 'pin-6', toId: 'ut-mtr-l3', toTerminal: 'bot-n1', wireType: 'N', crossSectionMm2: 2.5 },
 
     // Left vertical L1/L2/L3/N busbars -> Rail 2 Meter 3P (iEM3255)
     { id: 'uw-11', fromId: 'bus-ut-l1', fromTerminal: 'pin-5', toId: 'ut-mtr-3p', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 6 },
@@ -819,24 +830,24 @@ function buildPanelUtamaPreset(): PanelProject {
     { id: 'uw-14', fromId: 'bus-ut-n', fromTerminal: 'pin-7', toId: 'ut-mtr-3p', toTerminal: 'top-3', wireType: 'N', crossSectionMm2: 4 },
 
     // Meter 1P x 3 -> Rail 3 Contactor 1P x 3 + Coil Return to N
-    { id: 'uw-15', fromId: 'ut-mtr-l1', fromTerminal: 'bot-lout', toId: 'ut-k1', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 2.5 },
-    { id: 'uw-16', fromId: 'ut-mtr-l2', fromTerminal: 'bot-lout', toId: 'ut-k2', toTerminal: 'top-0', wireType: 'L2', crossSectionMm2: 2.5 },
-    { id: 'uw-17', fromId: 'ut-mtr-l3', fromTerminal: 'bot-lout', toId: 'ut-k3', toTerminal: 'top-0', wireType: 'L3', crossSectionMm2: 2.5 },
+    { id: 'uw-15', fromId: 'ut-mtr-l1', fromTerminal: 'top-lout', toId: 'ut-k1', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 2.5 },
+    { id: 'uw-16', fromId: 'ut-mtr-l2', fromTerminal: 'top-lout', toId: 'ut-k2', toTerminal: 'top-0', wireType: 'L2', crossSectionMm2: 2.5 },
+    { id: 'uw-17', fromId: 'ut-mtr-l3', fromTerminal: 'top-lout', toId: 'ut-k3', toTerminal: 'top-0', wireType: 'L3', crossSectionMm2: 2.5 },
     { id: 'uw-18', fromId: 'ut-k1', fromTerminal: 'bot-1', toId: 'bus-ut-n', toTerminal: 'pin-11', wireType: 'N', crossSectionMm2: 1.5 },
     { id: 'uw-19', fromId: 'ut-k2', fromTerminal: 'bot-1', toId: 'bus-ut-n', toTerminal: 'pin-12', wireType: 'N', crossSectionMm2: 1.5 },
     { id: 'uw-20', fromId: 'ut-k3', fromTerminal: 'bot-1', toId: 'bus-ut-n', toTerminal: 'pin-13', wireType: 'N', crossSectionMm2: 1.5 },
 
     // Control MCB -> PSU NDR-240 & PLC FX5U AC + PE
-    { id: 'uw-21', fromId: 'ut-mcb-ctrl', fromTerminal: 'bot-0', toId: 'ut-psu', toTerminal: 'bot-0', wireType: 'L1', crossSectionMm2: 2.5 },
+    { id: 'uw-21', fromId: 'ut-mcb-ctrl', fromTerminal: 'bot-0', toId: 'ut-psu', toTerminal: 'bot-2', wireType: 'L1', crossSectionMm2: 2.5 },
     { id: 'uw-22', fromId: 'bus-ut-n', fromTerminal: 'pin-15', toId: 'ut-psu', toTerminal: 'bot-1', wireType: 'N', crossSectionMm2: 2.5 },
-    { id: 'uw-23', fromId: 'ut-psu', fromTerminal: 'bot-2', toId: 'bus-ut-pe', toTerminal: 'pin-14', wireType: 'PE', crossSectionMm2: 2.5 },
+    { id: 'uw-23', fromId: 'ut-psu', fromTerminal: 'bot-0', toId: 'bus-ut-pe', toTerminal: 'pin-14', wireType: 'PE', crossSectionMm2: 2.5 },
     { id: 'uw-24', fromId: 'ut-mcb-ctrl', fromTerminal: 'bot-0', toId: 'ut-plc', toTerminal: 'top-0', wireType: 'L1', crossSectionMm2: 1.5 },
     { id: 'uw-25', fromId: 'bus-ut-n', fromTerminal: 'pin-14', toId: 'ut-plc', toTerminal: 'top-1', wireType: 'N', crossSectionMm2: 1.5 },
     { id: 'uw-26', fromId: 'ut-plc', fromTerminal: 'top-2', toId: 'bus-ut-pe', toTerminal: 'pin-12', wireType: 'PE', crossSectionMm2: 1.5 },
 
     // 24VDC PSU -> +24V / 0V Busbars -> PLC COM & MOXA Gateway
-    { id: 'uw-27', fromId: 'ut-psu', fromTerminal: 'top-0', toId: 'bus-ut-24p', toTerminal: 'pin-0', wireType: 'DC24', crossSectionMm2: 2.5 },
-    { id: 'uw-28', fromId: 'ut-psu', fromTerminal: 'top-2', toId: 'bus-ut-24m', toTerminal: 'pin-0', wireType: 'DC0', crossSectionMm2: 2.5 },
+    { id: 'uw-27', fromId: 'ut-psu', fromTerminal: 'top-2', toId: 'bus-ut-24p', toTerminal: 'pin-0', wireType: 'DC24', crossSectionMm2: 2.5 },
+    { id: 'uw-28', fromId: 'ut-psu', fromTerminal: 'top-0', toId: 'bus-ut-24m', toTerminal: 'pin-0', wireType: 'DC0', crossSectionMm2: 2.5 },
     { id: 'uw-29', fromId: 'bus-ut-24p', fromTerminal: 'pin-1', toId: 'ut-plc', toTerminal: 'bot-0', wireType: 'DC24', crossSectionMm2: 1.5 },
     { id: 'uw-30', fromId: 'bus-ut-24p', fromTerminal: 'pin-2', toId: 'ut-gw', toTerminal: 'top-0', wireType: 'DC24', crossSectionMm2: 0.75 },
     { id: 'uw-31', fromId: 'ut-gw', fromTerminal: 'top-1', toId: 'bus-ut-24m', toTerminal: 'pin-1', wireType: 'DC0', crossSectionMm2: 0.75 },
@@ -850,8 +861,8 @@ function buildPanelUtamaPreset(): PanelProject {
     // RS-485 Modbus RTU Daisy Chain (1P Meters -> 3P iEM3255 -> MOXA MB3170)
     { id: 'uw-36', fromId: 'ut-mtr-l1', fromTerminal: 'bot-a', toId: 'ut-mtr-l2', toTerminal: 'bot-a', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-37', fromId: 'ut-mtr-l2', fromTerminal: 'bot-a', toId: 'ut-mtr-l3', toTerminal: 'bot-a', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
-    { id: 'uw-38', fromId: 'ut-mtr-l3', fromTerminal: 'bot-a', toId: 'ut-mtr-3p', toTerminal: 'top-4', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
-    { id: 'uw-39', fromId: 'ut-mtr-3p', fromTerminal: 'top-4', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-38', fromId: 'ut-mtr-l3', fromTerminal: 'bot-a', toId: 'ut-mtr-3p', toTerminal: 'bot-d1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
+    { id: 'uw-39', fromId: 'ut-mtr-3p', fromTerminal: 'bot-d1', toId: 'ut-gw', toTerminal: 'bot-0', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
     { id: 'uw-40', fromId: 'ut-mtr-3p', fromTerminal: 'bot-4', toId: 'ut-gw', toTerminal: 'bot-1', wireType: 'SIGNAL', crossSectionMm2: 0.75 },
   ];
 

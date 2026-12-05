@@ -3,6 +3,11 @@ import {
   ENCLOSURE_PAD_PX,
   findOptimalNewBusbarPlacement,
   getActivePanelBounds,
+  getCatalogItemHeightPx,
+  getRailHeightForComponents,
+  isPanelDoorMounted,
+  LAYOUT_DEVICE_HEIGHT,
+  LAYOUT_DUCT_WIDTH_PX,
   MAX_PANEL_HEIGHT_MM,
   MAX_PANEL_WIDTH_MM,
   MIN_PANEL_HEIGHT_MM,
@@ -10,17 +15,21 @@ import {
   PANEL_PX_PER_MM,
   resolveAllOverlaps,
 } from './antiOverlap.ts';
-import { getTerminalsForComponent } from './electricalSolver.ts';
 import {
-  connectWireRespectingBranchLimit,
-  getTerminalWireCount,
-  MAX_WIRES_PER_PORT,
-} from './smartWiring.ts';
+  alignFieldCablesToTargets,
+  isRegularDistributionTopology,
+  normalizeRegularDistributionDirections,
+  rerouteAllPanelWires,
+} from './aiPanelActions.ts';
+import { buildAutoDuctsForRails, computeVerticalRailPositions } from './autoRelayout.ts';
+import { buildDefaultCable, findBestTargetForCable } from './cables.ts';
+import { getTerminalsForComponent } from './electricalSolver.ts';
+import { connectWireRespectingBranchLimit } from './smartWiring.ts';
 import type {
   BusbarBlock,
-  CableDuct,
   CatalogItem,
   DinRail,
+  PanelCable,
   PanelComponent,
   PanelProject,
   WireType,
@@ -112,10 +121,13 @@ export interface WizardConfig {
 
 const MOD_WIDTH = 52;
 const RAIL_LEFT_X = 120;
+const RAIL_LEFT_X_3PH = ENCLOSURE_PAD_PX + 136; // 150px leaves dual left busbar columns (PE/N + L1/L2/L3) + Left Riser duct
 const RAIL_START_Y = 132;
 const RAIL_STEP_Y = 240;
 
-export function getWizardEnclosureMm(config: Pick<WizardConfig, 'enclosureId' | 'panelWidthMm' | 'panelHeightMm'>): {
+export function getWizardEnclosureMm(
+  config: Pick<WizardConfig, 'enclosureId' | 'panelWidthMm' | 'panelHeightMm'>
+): {
   widthMm: number;
   heightMm: number;
 } {
@@ -131,7 +143,11 @@ export function getWizardEnclosureMm(config: Pick<WizardConfig, 'enclosureId' | 
   return { widthMm, heightMm };
 }
 
-export function computeWizardLimits(widthMm: number, heightMm: number): {
+export function computeWizardLimits(
+  widthMm: number,
+  heightMm: number,
+  phases: 1 | 3 = 1
+): {
   maxModulesPerRail: number;
   maxRails: number;
 } {
@@ -139,11 +155,10 @@ export function computeWizardLimits(widthMm: number, heightMm: number): {
   const heightPx = heightMm * PANEL_PX_PER_MM;
   const boundsRight = widthPx - ENCLOSURE_PAD_PX;
   const boundsBottom = heightPx - ENCLOSURE_PAD_PX;
-  // Reserve left vertical busbar column (x=20..48) + vertical 3.5cm riser (x=54..96) -> rail starts at 120px
-  const rightReserve = widthMm >= 520 ? 64 : 22;
-  const usableRailWidthPx = Math.max(MOD_WIDTH * 4, boundsRight - rightReserve - RAIL_LEFT_X);
+  const railLeftX = phases === 3 ? RAIL_LEFT_X_3PH : RAIL_LEFT_X;
+  const rightReserve = widthMm >= 520 ? 64 : 18;
+  const usableRailWidthPx = Math.max(MOD_WIDTH * 4, boundsRight - rightReserve - railLeftX);
   const maxModulesPerRail = Math.max(4, Math.floor(usableRailWidthPx / MOD_WIDTH));
-  // Each rail uses 152px height around rail center (rail.y + 82 <= boundsBottom)
   const usableBottomForRailCenter = boundsBottom - 90;
   const maxRails = Math.max(
     1,
@@ -154,11 +169,13 @@ export function computeWizardLimits(widthMm: number, heightMm: number): {
 
 function getCategoryOrder(item: CatalogItem): number {
   if (item.type === 'ISOLATOR' || item.type === 'ATS' || item.type === 'CHANGEOVER') return 0;
+  if (item.type === 'MCB' && (item.defaultPoles === '3P' || item.defaultPoles === '4P')) return 0;
   if (item.type === 'RCD' || item.type === 'RCBO' || item.type === 'VOLTAGE_RELAY' || item.type === 'SPD') return 1;
   if (item.type === 'METER' || item.type === 'MULTIFUNCTION_RELAY') return 2;
   if (item.type === 'MCB' || item.type === 'AFDD' || item.type === 'FUSE') return 3;
-  if (item.type === 'CONTACTOR' || item.type === 'CONTACTOR_SWITCH' || item.type === 'INDICATOR') return 4;
-  if (item.type === 'DC_PSU' || item.type === 'LED_PSU' || item.type === 'CROSS_MODULE') return 5;
+  if (item.type === 'CONTACTOR' || item.type === 'CONTACTOR_SWITCH') return 4;
+  if (item.type === 'INDICATOR') return 4;
+  if (item.type === 'DC_PSU' || item.type === 'CROSS_MODULE') return 5;
   if (item.type === 'ESTOP_STATION') return 6;
   if (item.type === 'PLC_CPU' || item.type === 'PLC_IO') return 7;
   if (item.type === 'MODBUS_GATEWAY' || item.type === 'ETH_SWITCH') return 8;
@@ -169,77 +186,69 @@ function isAutomationTier(item: CatalogItem): boolean {
   return getCategoryOrder(item) >= 7;
 }
 
-function buildAutoDucts(rails: DinRail[], widthMm: number, heightMm: number): CableDuct[] {
-  const sheetWidth = widthMm * PANEL_PX_PER_MM;
-  const sheetHeight = heightMm * PANEL_PX_PER_MM;
-  const rightMarginX = sheetWidth - ENCLOSURE_PAD_PX - 6;
-  // Reserve far-left column (x=18..48) for vertical busbars, then vertical 3.5cm duct at x=54
-  const leftDuctX = 54;
-  const hLen = Math.max(200, rightMarginX - leftDuctX);
-  const topY = ENCLOSURE_PAD_PX + 6;
-  const lastRailY = rails[rails.length - 1]?.y ?? RAIL_START_Y;
-  const maxBotY = sheetHeight - ENCLOSURE_PAD_PX - 48;
-  const botDuctY = Math.min(maxBotY, lastRailY + 100);
-  const canFitBottomDuct = botDuctY >= lastRailY + 84;
-  const vEndY = Math.max(topY + 160, Math.min(sheetHeight - ENCLOSURE_PAD_PX - 6, canFitBottomDuct ? botDuctY + 42 : lastRailY + 80));
-  const vLen = vEndY - topY;
-  const rightX = rightMarginX - 42;
+function computeExactRequiredHeightPx(
+  railHeights: number[],
+  options: { autoDucting: boolean; hasTopCables: boolean; hasBottomCables: boolean }
+): number {
+  if (railHeights.length === 0) return MIN_PANEL_HEIGHT_MM * PANEL_PX_PER_MM;
+  const topReserve = options.autoDucting
+    ? (options.hasTopCables ? 34 : 8) + LAYOUT_DUCT_WIDTH_PX + 8
+    : options.hasTopCables
+    ? 30
+    : 12;
+  const bottomReserve = options.autoDucting
+    ? (options.hasBottomCables ? 38 : 6) + LAYOUT_DUCT_WIDTH_PX + 10
+    : options.hasBottomCables
+    ? 32
+    : 12;
+  const interClearance = options.autoDucting ? LAYOUT_DUCT_WIDTH_PX + 16 : 26;
 
-  const ducts: CableDuct[] = [
-    {
-      id: 'duct-wiz-left',
-      label: 'Left Riser',
-      orientation: 'vertical',
-      x: leftDuctX,
-      y: topY,
-      lengthPx: vLen,
-      widthMm: 35,
-    },
-  ];
-
-  for (let i = 0; i < rails.length - 1; i++) {
-    const gapMid = Math.round((rails[i].y + rails[i + 1].y) / 2 - 21);
-    ducts.push({
-      id: `duct-wiz-mid-${i + 1}`,
-      label: `Inter-Rail ${i + 1}`,
-      orientation: 'horizontal',
-      x: leftDuctX,
-      y: gapMid,
-      lengthPx: hLen,
-      widthMm: 35,
-    });
+  let totalH = topReserve + bottomReserve + ENCLOSURE_PAD_PX * 2;
+  for (let i = 0; i < railHeights.length; i++) {
+    totalH += railHeights[i];
+    if (i < railHeights.length - 1) {
+      totalH += interClearance;
+    }
   }
+  return totalH;
+}
 
-  if (canFitBottomDuct) {
-    ducts.push({
-      id: 'duct-wiz-bot',
-      label: 'Bottom Trunking',
-      orientation: 'horizontal',
-      x: leftDuctX,
-      y: botDuctY,
-      lengthPx: hLen,
-      widthMm: 35,
-    });
+function simulateNeededRailHeights(
+  dinItems: CatalogItem[],
+  modulesPerRail: number,
+  separateAutoRail: boolean
+): number[] {
+  if (dinItems.length === 0) return [LAYOUT_DEVICE_HEIGHT];
+  const heights: number[] = [LAYOUT_DEVICE_HEIGHT];
+  let rIdx = 0;
+  let cursor = 0;
+  let movedAuto = false;
+
+  for (const item of dinItems) {
+    if (separateAutoRail && !movedAuto && isAutomationTier(item)) {
+      if (cursor > 0) {
+        rIdx += 1;
+        cursor = 0;
+        heights[rIdx] = LAYOUT_DEVICE_HEIGHT;
+      }
+      movedAuto = true;
+    }
+    if (cursor + item.defaultModules > modulesPerRail + 0.01 && cursor > 0) {
+      rIdx += 1;
+      cursor = 0;
+      heights[rIdx] = LAYOUT_DEVICE_HEIGHT;
+    }
+    heights[rIdx] = Math.max(heights[rIdx] ?? LAYOUT_DEVICE_HEIGHT, getCatalogItemHeightPx(item));
+    cursor += item.defaultModules;
   }
-
-  if (widthMm >= 520) {
-    ducts.push({
-      id: 'duct-wiz-right',
-      label: 'Right Riser',
-      orientation: 'vertical',
-      x: rightX,
-      y: topY,
-      lengthPx: vLen,
-      widthMm: 35,
-    });
-  }
-
-  return ducts;
+  return heights;
 }
 
 export interface WizardGenerationReport {
   project: PanelProject;
   overflowedItemsCount: number;
+  verticalOverflow: boolean;
+  overflowReason?: string;
   widthMm: number;
   heightMm: number;
   maxFittingModulesPerRail: number;
@@ -253,28 +262,43 @@ export function generateWizardWithReport(
   catalog: CatalogItem[]
 ): WizardGenerationReport {
   const { widthMm, heightMm } = getWizardEnclosureMm(config);
-  const limits = computeWizardLimits(widthMm, heightMm);
-  const modulesPerRail = Math.max(4, Math.min(limits.maxModulesPerRail, config.modulesPerRail));
-  const boundedRailsCount = Math.max(1, Math.min(limits.maxRails, config.railCount));
 
-  // Expand requested quantities into flat ordered catalog items
+  // Separate selected items into physical DIN/Door components vs Field Cables (top/bottom enclosure glands)
+  const cableInItems: CatalogItem[] = [];
+  const cableOutItems: CatalogItem[] = [];
   const expanded: CatalogItem[] = [];
+
   for (const sel of config.items) {
     if (sel.qty <= 0) continue;
     const cat = catalog.find((c) => c.id === sel.catalogId);
     if (!cat || cat.type === 'WIRING_DUCT') continue;
     for (let i = 0; i < sel.qty; i++) {
-      expanded.push(cat);
+      if (cat.type === 'CABLE_IN') {
+        cableInItems.push(cat);
+      } else if (cat.type === 'CABLE_OUT') {
+        cableOutItems.push(cat);
+      } else {
+        expanded.push(cat);
+      }
     }
   }
 
   expanded.sort((a, b) => getCategoryOrder(a) - getCategoryOrder(b));
 
-  // Pre-calculate automation modules to decide if we can cleanly start PLC/Automation on a dedicated lower rail
-  const powerMods = expanded
+  const dinExpanded = expanded.filter((i) => i.defaultMountType !== 'panel_door');
+  const hasThreePhaseItems = dinExpanded.some(
+    (i) => i.defaultPoles === '3P' || i.defaultPoles === '4P'
+  );
+  const effectivePhases: 1 | 3 = config.phases === 3 || hasThreePhaseItems ? 3 : 1;
+
+  const limits = computeWizardLimits(widthMm, heightMm, effectivePhases);
+  const modulesPerRail = Math.max(4, Math.min(limits.maxModulesPerRail, config.modulesPerRail));
+  const boundedRailsCount = Math.max(1, Math.min(limits.maxRails, config.railCount));
+
+  const powerMods = dinExpanded
     .filter((i) => !isAutomationTier(i))
     .reduce((acc, i) => acc + i.defaultModules, 0);
-  const autoMods = expanded
+  const autoMods = dinExpanded
     .filter((i) => isAutomationTier(i))
     .reduce((acc, i) => acc + i.defaultModules, 0);
 
@@ -283,34 +307,36 @@ export function generateWizardWithReport(
   const separateAutoRail =
     powerMods > 0 && autoMods > 0 && powerRailsNeeded + autoRailsNeeded <= boundedRailsCount;
 
-  // Create DIN rails strictly bounded within enclosure height
-  const rails: DinRail[] = [];
-  const ensureRail = (idx: number): boolean => {
-    if (idx >= boundedRailsCount) return false;
-    while (rails.length <= idx) {
-      const n = rails.length + 1;
-      const roleLabel =
-        n === 1
-          ? 'Main Distribution & Protection'
-          : separateAutoRail && n > powerRailsNeeded
-          ? 'PLC, Network & Automation I/O'
-          : 'Sub-circuits & Control';
-      rails.push({
-        id: `rail-${n}`,
-        name: `Rail ${n} — ${roleLabel}`,
-        modulesCapacity: modulesPerRail,
-        x: RAIL_LEFT_X,
-        y: RAIL_START_Y + (n - 1) * RAIL_STEP_Y,
-      });
-    }
-    return true;
-  };
+  const bounds = getActivePanelBounds({
+    settings: { panelWidthMm: widthMm, panelHeightMm: heightMm },
+    rails: [],
+    components: [],
+    ducts: [],
+    busbars: [],
+  });
+  const useDualBusCol = effectivePhases === 3 && dinExpanded.length >= 2;
+  const railLeftX = useDualBusCol ? RAIL_LEFT_X_3PH : RAIL_LEFT_X;
 
+  // Create logical DIN rails (vertical Y will be computed once per-rail component heights are known)
+  const rails: DinRail[] = [];
   for (let i = 0; i < boundedRailsCount; i++) {
-    ensureRail(i);
+    const n = i + 1;
+    const roleLabel =
+      n === 1
+        ? 'Main Distribution & Protection'
+        : separateAutoRail && n > powerRailsNeeded
+        ? 'PLC, Network & Automation I/O'
+        : 'Sub-circuits & Control';
+    rails.push({
+      id: `rail-${n}`,
+      name: `Rail ${n} — ${roleLabel}`,
+      modulesCapacity: modulesPerRail,
+      x: railLeftX,
+      y: RAIL_START_Y + (n - 1) * RAIL_STEP_Y,
+    });
   }
 
-  // Auto-place components across DIN rails strictly inside active panel area (no overflow)
+  // Place DIN & Panel-Door components (never Cable In / Cable Out as DIN boxes)
   const components: PanelComponent[] = [];
   const typeCounters: Record<string, number> = {};
   let currentRailIdx = 0;
@@ -318,7 +344,57 @@ export function generateWizardWithReport(
   let movedToAutoRail = false;
   let overflowedItemsCount = 0;
 
+  let doorIdx = 0;
   for (const item of expanded) {
+    typeCounters[item.type] = (typeCounters[item.type] || 0) + 1;
+    const countNum = typeCounters[item.type];
+    const totalSame = expanded.filter((e) => e.id === item.id).length;
+    const compName = totalSame > 1 ? `${item.name} #${countNum}` : item.name;
+
+    if (item.defaultMountType === 'panel_door') {
+      const cols = Math.max(1, Math.floor((bounds.w - 40) / 62));
+      const col = doorIdx % cols;
+      const row = Math.floor(doorIdx / cols);
+      const doorX = Math.max(bounds.x + 8, Math.round(bounds.right - 68 - col * 62));
+      const doorY = Math.round(bounds.y + 10 + row * 62);
+      doorIdx += 1;
+
+      components.push({
+        id: `wiz-cmp-${components.length + 1}`,
+        catalogId: item.id,
+        type: item.type,
+        brand: item.brand,
+        series: item.series,
+        sku: item.sku,
+        railId: rails[0]?.id || 'rail-1',
+        positionMod: 0,
+        mountType: 'panel_door',
+        mountX: doorX,
+        mountY: doorY,
+        modules: item.defaultModules,
+        heightPx: item.defaultHeightPx ?? 54,
+        poles: item.defaultPoles,
+        name: compName,
+        ratingA: item.defaultRatingA,
+        curve: item.defaultCurve,
+        breakingCapacityKa: item.defaultBreakingKa,
+        zone: 'Panel Door',
+        supplyDirection: 'top',
+        sourceId: null,
+        sourceRole: 'Grid',
+        loadKw: item.defaultLoadKw,
+        cableCrossSectionMm2: item.defaultCableMm2,
+        cableConductors: item.defaultCableConductors,
+        cableLengthM: 1.2,
+        cableInstallMethod: 'free_air',
+        criticalCircuit: false,
+        isOn: true,
+        tripped: false,
+        indicatorColor: 'green',
+      });
+      continue;
+    }
+
     if (separateAutoRail && !movedToAutoRail && isAutomationTier(item)) {
       if (cursorMod > 0 && currentRailIdx + 1 < boundedRailsCount) {
         currentRailIdx = Math.max(currentRailIdx + 1, powerRailsNeeded);
@@ -340,22 +416,18 @@ export function generateWizardWithReport(
       continue;
     }
 
-    typeCounters[item.type] = (typeCounters[item.type] || 0) + 1;
-    const countNum = typeCounters[item.type];
-    const totalSame = expanded.filter((e) => e.id === item.id).length;
-    const compName = totalSame > 1 ? `${item.name} #${countNum}` : item.name;
-
     const isAuto = item.category === 'AUTOMATION';
     const zone =
-      item.type === 'PLC_CPU' || item.type === 'PLC_IO' || item.type === 'MODBUS_GATEWAY' || item.type === 'ETH_SWITCH'
+      item.type === 'PLC_CPU' ||
+      item.type === 'PLC_IO' ||
+      item.type === 'MODBUS_GATEWAY' ||
+      item.type === 'ETH_SWITCH'
         ? 'PLC Control'
-        : item.type === 'PROXIMITY_SENSOR'
-        ? 'Sensors'
-        : item.type === 'SOLENOID_VALVE' || item.type === 'VACUUM_GRIPPER'
-        ? 'Pneumatics'
+        : item.type === 'TERMINAL_BLOCK'
+        ? 'Field Terminations'
         : item.type === 'ESTOP_STATION'
         ? 'Safety'
-        : item.type === 'DC_PSU' || item.type === 'LED_PSU'
+        : item.type === 'DC_PSU'
         ? 'PLC Control'
         : 'Input';
 
@@ -368,7 +440,9 @@ export function generateWizardWithReport(
       sku: item.sku,
       railId: rails[currentRailIdx].id,
       positionMod: Number(cursorMod.toFixed(2)),
+      mountType: item.defaultMountType || 'din_rail',
       modules: item.defaultModules,
+      heightPx: getCatalogItemHeightPx(item),
       poles: item.defaultPoles,
       name: compName,
       ratingA: item.defaultRatingA,
@@ -385,7 +459,8 @@ export function generateWizardWithReport(
       cableConductors: item.defaultCableConductors,
       cableLengthM: item.type === 'MCB' ? 10 : 1.5,
       cableInstallMethod: item.type === 'MCB' ? 'tray' : 'free_air',
-      criticalCircuit: item.type === 'PLC_CPU' || item.type === 'DC_PSU' || item.type === 'ESTOP_STATION',
+      criticalCircuit:
+        item.type === 'PLC_CPU' || item.type === 'DC_PSU' || item.type === 'ESTOP_STATION',
       isOn: true,
       tripped: false,
       plcAddress:
@@ -397,18 +472,94 @@ export function generateWizardWithReport(
           ? 'RS485'
           : item.type === 'ETH_SWITCH'
           ? 'ETH'
-          : item.type === 'SOLENOID_VALVE'
-          ? 'Y0/Y1'
-          : item.type === 'VACUUM_GRIPPER'
-          ? 'Y2'
-          : item.type === 'PROXIMITY_SENSOR'
-          ? `X${countNum - 1}`
+          : item.type === 'TERMINAL_BLOCK'
+          ? `X${countNum}`
           : undefined,
-      indicatorColor: item.type === 'INDICATOR' ? 'green' : undefined,
+      indicatorColor: undefined,
     };
 
     components.push(comp);
     cursorMod += item.defaultModules;
+  }
+
+  // Determine whether this is a standard distribution panel (bottom-in, top-out convention)
+  const tempForTopology: PanelProject = {
+    id: 'tmp',
+    name: 'tmp',
+    description: '',
+    settings: {
+      preset: `${effectivePhases}ph ${effectivePhases === 3 ? 400 : 230}V · ${config.grounding}`,
+      panelWidthMm: widthMm,
+      panelHeightMm: heightMm,
+      phases: effectivePhases,
+      voltageV: effectivePhases === 3 ? 400 : 230,
+      grounding: config.grounding,
+      penSection: 'Input',
+      frequencyHz: 50,
+      regime: 'IEC',
+      regimeConfirmed: true,
+      maxPowerKw: config.maxPowerKw,
+      ambientTempC: 30,
+      groupingFactor: 1.0,
+      faultMode: 'PSCC at origin',
+      ikOriginKa: 6,
+      zeOhm: 0.35,
+    },
+    rails,
+    ducts: [],
+    components,
+    busbars: [],
+    combBusbars: [],
+    wires: [],
+    cables: [],
+    plcProgram: [],
+  };
+  const isRegularDist = isRegularDistributionTopology(tempForTopology);
+  if (isRegularDist) {
+    normalizeRegularDistributionDirections(tempForTopology);
+  }
+
+  const hasBottomCables =
+    cableInItems.length > 0 || (!isRegularDist && cableOutItems.length > 0);
+  const hasTopCables = isRegularDist && cableOutItems.length > 0;
+
+  // Compute true per-rail heights (respecting NSX250N 322px, NDR-240 192px, etc.) and position rails vertically
+  const railHeights = rails.map((r) => getRailHeightForComponents(r.id, components));
+  const yPositions = computeVerticalRailPositions(bounds, rails.length, railHeights, {
+    hasTopCables,
+    hasBottomCables,
+  });
+
+  if (yPositions && yPositions.length === rails.length) {
+    rails.forEach((r, idx) => {
+      r.y = yPositions[idx];
+    });
+  } else {
+    // Tight fallback positions purely for overflow preview rendering
+    let curY = bounds.y + railHeights[0] / 2 + (hasTopCables ? 30 : 10);
+    for (let i = 0; i < rails.length; i++) {
+      const maxCenter = Math.max(
+        bounds.y + railHeights[i] / 2 + 8,
+        bounds.bottom - railHeights[i] / 2 - 8
+      );
+      rails[i].y = Math.round(Math.min(maxCenter, curY));
+      if (i + 1 < rails.length) {
+        curY = rails[i].y + railHeights[i] / 2 + railHeights[i + 1] / 2 + 24;
+      }
+    }
+  }
+
+  // Check if inter-rail 3.5cm ducts fit cleanly when autoDucting is enabled
+  let droppedInterRailDuct = false;
+  if (config.autoDucting && rails.length >= 2) {
+    for (let i = 0; i < rails.length - 1; i++) {
+      const rBot = rails[i].y + railHeights[i] / 2;
+      const nextTop = rails[i + 1].y - railHeights[i + 1] / 2;
+      if (nextTop - rBot < LAYOUT_DUCT_WIDTH_PX + 10) {
+        droppedInterRailDuct = true;
+        break;
+      }
+    }
   }
 
   const activeBounds = getActivePanelBounds({
@@ -419,11 +570,16 @@ export function generateWizardWithReport(
     busbars: [],
   });
 
-  // Build 3.5cm Auto Ducting strictly inside active panel area
-  const rawDucts = config.autoDucting ? buildAutoDucts(rails, widthMm, heightMm) : [];
+  // Build 3.5cm Auto Ducting strictly AFTER rail Y positions reflect tall devices
+  const rawDucts = config.autoDucting
+    ? buildAutoDuctsForRails(rails, true, activeBounds, components, {
+        hasTopCables,
+        hasBottomCables,
+      })
+    : [];
   const ducts = rawDucts.map((d) => clampDuctToBounds(d, activeBounds));
 
-  // Place Busbars vertically along left column (far left -> duct -> DIN rails)
+  // Build initial Busbars along left column (fallback when autoWiring is off)
   const busbars: BusbarBlock[] = [];
   const placeWizBusbar = (
     id: string,
@@ -465,27 +621,22 @@ export function generateWizardWithReport(
     return blk;
   };
 
+  const nTerms = Math.max(5, Math.min(10, components.length + 3));
+  const peTerms = Math.max(5, Math.min(10, components.length + 2));
+  const peBus = placeWizBusbar('bus-pe-wiz', 'PE', 'PE', 'green', peTerms);
+  const nBus = placeWizBusbar('bus-n-wiz', 'N', 'N', 'blue', nTerms);
+
   const needsDcBus = components.some(
     (c) =>
       c.type === 'DC_PSU' ||
-      c.type === 'LED_PSU' ||
       c.type === 'PLC_CPU' ||
       c.type === 'PLC_IO' ||
       c.type === 'MODBUS_GATEWAY' ||
       c.type === 'ETH_SWITCH' ||
-      c.type === 'SOLENOID_VALVE' ||
-      c.type === 'VACUUM_GRIPPER' ||
-      c.type === 'PROXIMITY_SENSOR' ||
+      c.type === 'TERMINAL_BLOCK' ||
       c.type === 'ESTOP_STATION'
   );
-
-  const nTerms = Math.max(5, Math.min(10, components.length + 3));
-  const peTerms = Math.max(5, Math.min(10, components.length + 2));
   const dcTerms = Math.max(4, Math.min(8, components.length + 2));
-
-  const peBus = placeWizBusbar('bus-pe-wiz', 'PE', 'PE', 'green', peTerms);
-  const nBus = placeWizBusbar('bus-n-wiz', 'N', 'N', 'blue', nTerms);
-
   let dcPlusBus: BusbarBlock | null = null;
   let dcMinusBus: BusbarBlock | null = null;
   if (needsDcBus) {
@@ -493,17 +644,21 @@ export function generateWizardWithReport(
     dcMinusBus = placeWizBusbar('bus-24m-wiz', 'DC24_MINUS', '0V', 'slate', dcTerms);
   }
 
-  // Auto Wiring & Busbar Branching
+  const cableSummary =
+    cableInItems.length + cableOutItems.length > 0
+      ? ` · ${cableInItems.length + cableOutItems.length} field cables`
+      : '';
+
   const draftProject: PanelProject = {
     id: `wiz-proj-${Date.now()}`,
     name: config.projectName.trim() || 'Custom Control Panel',
-    description: `${widthMm}×${heightMm}mm · ${rails.length}-rail (${modulesPerRail} mod/rail) panel with ${components.length} components${config.autoDucting ? ' & 3.5cm ducting' : ''}.`,
+    description: `${widthMm}×${heightMm}mm · ${rails.length}-rail (${modulesPerRail} mod/rail) panel with ${components.length} components${cableSummary}${config.autoDucting ? ' & 3.5cm ducting' : ''}.`,
     settings: {
-      preset: `${config.phases}ph ${config.phases === 3 ? 400 : 230}V · ${config.grounding}`,
+      preset: `${effectivePhases}ph ${effectivePhases === 3 ? 400 : 230}V · ${config.grounding}`,
       panelWidthMm: widthMm,
       panelHeightMm: heightMm,
-      phases: config.phases,
-      voltageV: config.phases === 3 ? 400 : 230,
+      phases: effectivePhases,
+      voltageV: effectivePhases === 3 ? 400 : 230,
       grounding: config.grounding,
       penSection: 'Input',
       frequencyHz: 50,
@@ -522,18 +677,87 @@ export function generateWizardWithReport(
     busbars,
     combBusbars: [],
     wires: [],
+    cables: [],
     plcProgram: [],
   };
 
+  // Instantiate real PanelCable gland entries (top / bottom of enclosure)
+  const mainIncomerCandidate =
+    components.find(
+      (c) =>
+        !isPanelDoorMounted(c) &&
+        ((c.poles === '3P' || c.poles === '4P') &&
+          (c.type === 'ATS' || c.type === 'ISOLATOR' || c.type === 'MCB' || c.type === 'RCD'))
+    ) ||
+    components.find(
+      (c) =>
+        !isPanelDoorMounted(c) &&
+        (c.type === 'ISOLATOR' || c.type === 'RCD' || c.type === 'MCB' || c.type === 'ATS')
+    );
+
+  const cables: PanelCable[] = [];
+  draftProject.cables = cables;
+
+  for (const inCat of cableInItems) {
+    const isArmoured = inCat.id.includes('nyfgby');
+    const cbl = buildDefaultCable(draftProject, {
+      direction: 'in',
+      cableType: isArmoured || effectivePhases === 3 ? 'NYFGBY' : 'NYM',
+      cores: effectivePhases === 3 ? 5 : 3,
+      crossSectionMm2: effectivePhases === 3 ? 16 : 10,
+      entrySide: 'bottom',
+      phaseAssignment: effectivePhases === 3 ? '3P' : 'L1',
+      targetEntityId: mainIncomerCandidate?.id,
+      destinationNote: effectivePhases === 3 ? 'Main Grid 3×400V + N + PE' : 'Main Supply 230V',
+    });
+    cables.push(cbl);
+  }
+
+  for (const outCat of cableOutItems) {
+    const isArmoured = outCat.id.includes('nyfgby');
+    const target = findBestTargetForCable(
+      draftProject,
+      'out',
+      outCat.defaultCableConductors || 3,
+      undefined
+    );
+    const is3pTarget = Boolean(target && (target.poles === '3P' || target.poles === '4P'));
+    const entrySide: 'top' | 'bottom' =
+      target?.supplyDirection === 'bottom' ? 'top' : isRegularDist ? 'top' : 'bottom';
+    const cbl = buildDefaultCable(draftProject, {
+      direction: 'out',
+      cableType: isArmoured || is3pTarget ? 'NYFGBY' : 'NYM',
+      cores: is3pTarget ? 5 : 3,
+      crossSectionMm2: target?.cableCrossSectionMm2 || (is3pTarget ? 6 : 2.5),
+      entrySide,
+      phaseAssignment: is3pTarget ? '3P' : 'L1',
+      targetEntityId: target?.id,
+      destinationNote: target ? `${target.name} Load` : 'Field Load Circuit',
+    });
+    cables.push(cbl);
+  }
+
   if (config.autoWiring && components.length > 0) {
-    const addWire = (
+    rerouteAllPanelWires(draftProject, {
+      ensureCables: false,
+      usePhaseBusbars: effectivePhases === 3,
+    });
+
+    // Wire automation/specialty blocks not covered by core distribution reroute (Voltage Relay, E-Stop, Terminal Block, Service Socket)
+    const addExtraWire = (
       fromId: string,
       fromTerminal: string,
       toId: string,
       toTerminal: string,
       wireType: WireType,
-      crossSectionMm2 = 2.5
+      crossSectionMm2 = 1.5
     ) => {
+      const alreadyConnected = draftProject.wires.some(
+        (w) =>
+          (w.fromId === fromId && w.fromTerminal === fromTerminal) ||
+          (w.toId === toId && w.toTerminal === toTerminal)
+      );
+      if (alreadyConnected) return;
       connectWireRespectingBranchLimit(
         draftProject,
         { fromId, fromTerminal, toId, toTerminal, wireType, crossSectionMm2 },
@@ -541,221 +765,29 @@ export function generateWizardWithReport(
       );
     };
 
-    // Identify main incomer & upstream distribution spine
-    const incomerCandidates = components.filter(
-      (c) => c.type === 'ISOLATOR' || c.type === 'RCD' || c.type === 'MCB' || c.type === 'ATS'
-    );
-    const mainIncomer = incomerCandidates[0] || components[0];
-    mainIncomer.sourceId = null;
-    mainIncomer.sourceRole = 'Grid';
-
-    const vr = components.find((c) => c.type === 'VOLTAGE_RELAY' && c.id !== mainIncomer.id);
-    const spd = components.find((c) => c.type === 'SPD');
-    const mainMeter = components.find((c) => c.type === 'METER');
-    const rcds = components.filter((c) => c.type === 'RCD' && c.id !== mainIncomer.id);
-
-    let activeFeeder: PanelComponent = mainIncomer;
-
-    const getPowerOutputTerminal = (comp: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
-      const terms = getTerminalsForComponent(comp);
-      if (comp.catalogId === 'cat-meter-iem2050' || (comp.type === 'METER' && comp.modules <= 1.2)) {
-        if (role === 'L1') return terms.find((t) => t.id === 'bot-lout') || terms.find((t) => t.role === 'L1');
-        if (role === 'N') return terms.find((t) => t.id === 'top-n2') || terms.find((t) => t.role === 'N');
-      }
-      const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
-      return terms.find((t) => t.side === outSide && t.role === role) || terms.find((t) => t.role === role);
-    };
-
-    const getPowerInputTerminal = (comp: PanelComponent, role: 'L1' | 'L2' | 'L3' | 'N') => {
-      const terms = getTerminalsForComponent(comp);
-      if (comp.catalogId === 'cat-meter-iem2050' || (comp.type === 'METER' && comp.modules <= 1.2)) {
-        if (role === 'L1') return terms.find((t) => t.id === 'bot-lin') || terms.find((t) => t.role === 'L1');
-        if (role === 'N') return terms.find((t) => t.id === 'top-n1') || terms.find((t) => t.role === 'N');
-      }
-      const inSide = comp.supplyDirection === 'bottom' ? 'bottom' : 'top';
-      return terms.find((t) => t.side === inSide && t.role === role) || terms.find((t) => t.role === role);
-    };
-
-    const connectAcPair = (fromComp: PanelComponent, toComp: PanelComponent, mm2 = 6) => {
-      toComp.sourceId = fromComp.id;
-      toComp.sourceRole = 'Grid';
-
-      const fromL1 = getPowerOutputTerminal(fromComp, 'L1');
-      const toL1 = getPowerInputTerminal(toComp, 'L1');
-      if (fromL1 && toL1) {
-        addWire(fromComp.id, fromL1.id, toComp.id, toL1.id, 'L1', mm2);
-      }
-
-      if (config.phases === 3) {
-        const fromL2 = getPowerOutputTerminal(fromComp, 'L2');
-        const toL2 = getPowerInputTerminal(toComp, 'L2');
-        if (fromL2 && toL2) addWire(fromComp.id, fromL2.id, toComp.id, toL2.id, 'L2', mm2);
-
-        const fromL3 = getPowerOutputTerminal(fromComp, 'L3');
-        const toL3 = getPowerInputTerminal(toComp, 'L3');
-        if (fromL3 && toL3) addWire(fromComp.id, fromL3.id, toComp.id, toL3.id, 'L3', mm2);
-      }
-
-      const toN = getPowerInputTerminal(toComp, 'N');
-      if (toN) {
-        const fromN = getPowerOutputTerminal(fromComp, 'N');
-        if (fromN) {
-          addWire(fromComp.id, fromN.id, toComp.id, toN.id, 'N', mm2);
-        } else {
-          addWire(nBus.id, 'pin-0', toComp.id, toN.id, 'N', mm2);
-        }
-      }
-    };
-
-    if (vr) {
-      connectAcPair(activeFeeder, vr, 6);
-      activeFeeder = vr;
-    }
-
-    if (spd) {
-      spd.sourceId = activeFeeder.id;
-      const fL1 = getPowerOutputTerminal(activeFeeder, 'L1');
-      const sL1 = getPowerInputTerminal(spd, 'L1');
-      if (fL1 && sL1) addWire(activeFeeder.id, fL1.id, spd.id, sL1.id, 'L1', 6);
-      const fN = getPowerOutputTerminal(activeFeeder, 'N');
-      const sN = getPowerInputTerminal(spd, 'N');
-      if (sN) {
-        if (fN) addWire(activeFeeder.id, fN.id, spd.id, sN.id, 'N', 6);
-        else addWire(nBus.id, 'pin-0', spd.id, sN.id, 'N', 6);
-      }
-      const sPe = getTerminalsForComponent(spd).find((t) => t.role === 'PE');
-      if (sPe) addWire(spd.id, sPe.id, peBus.id, 'pin-0', 'PE', 6);
-    }
-
-    if (rcds.length > 0) {
-      connectAcPair(activeFeeder, rcds[0], 6);
-      activeFeeder = rcds[0];
-    }
-
-    if (mainMeter && mainMeter.id !== activeFeeder.id) {
-      connectAcPair(activeFeeder, mainMeter, 6);
-      activeFeeder = mainMeter;
-    }
-
-    // Reserve main bus feeder N connection from activeFeeder N output
-    const feederN = getPowerOutputTerminal(activeFeeder, 'N');
-    if (feederN) {
-      addWire(activeFeeder.id, feederN.id, nBus.id, 'pin-0', 'N', 6);
-    }
-
-    // Connect branch MCB / RCBO / AFDD / FUSE cleanly via smart busbar branching (max 2 wires per port)
+    const curNBus = draftProject.busbars.find((b) => b.kind === 'N') || nBus;
+    const curDcPlus = draftProject.busbars.find((b) => b.kind === 'DC24_PLUS') || dcPlusBus;
+    const curDcMinus = draftProject.busbars.find((b) => b.kind === 'DC24_MINUS') || dcMinusBus;
+    const primaryPlc = components.find((c) => c.type === 'PLC_CPU');
     const branchBreakers = components.filter(
       (c) =>
-        c.id !== mainIncomer.id &&
+        !isPanelDoorMounted(c) &&
+        c.id !== mainIncomerCandidate?.id &&
         (c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD' || c.type === 'FUSE')
     );
+    const acSupply = branchBreakers[0] || mainIncomerCandidate || components[0];
 
-    for (const br of branchBreakers) {
-      connectAcPair(activeFeeder, br, 2.5);
-    }
-
-    // Choose a dedicated AC branch breaker if available, otherwise activeFeeder
-    const acBranchSupply = branchBreakers[0] || activeFeeder;
-    const secondaryAcSupply = branchBreakers[1] || acBranchSupply;
-
-    // Wire PSUs (MEAN WELL / Schneider / Omron)
-    const psus = components.filter((c) => c.type === 'DC_PSU' || c.type === 'LED_PSU');
-    for (const psu of psus) {
-      psu.sourceId = acBranchSupply.id;
-      psu.sourceRole = 'Grid';
-      const terms = getTerminalsForComponent(psu);
-      const lIn = terms.find((t) => t.role === 'L1');
-      const nIn = terms.find((t) => t.role === 'N');
-      const peIn = terms.find((t) => t.role === 'PE');
-      const supL1 = getPowerOutputTerminal(acBranchSupply, 'L1');
-      if (supL1 && lIn) addWire(acBranchSupply.id, supL1.id, psu.id, lIn.id, 'L1', 2.5);
-      if (nIn) addWire(nBus.id, 'pin-0', psu.id, nIn.id, 'N', 2.5);
-      if (peIn) addWire(psu.id, peIn.id, peBus.id, 'pin-0', 'PE', 2.5);
-
-      if (dcPlusBus && dcMinusBus) {
-        const dcP = terms.find((t) => t.role === 'DC_PLUS');
-        const dcM = terms.find((t) => t.role === 'DC_MINUS');
-        if (dcP) addWire(psu.id, dcP.id, dcPlusBus.id, 'pin-0', 'DC24', 2.5);
-        if (dcM) addWire(psu.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 2.5);
-      }
-    }
-
-    // Wire E-Stop Safety Relay
+    const psus = components.filter((c) => c.type === 'DC_PSU');
     const estops = components.filter((c) => c.type === 'ESTOP_STATION');
-    if (dcPlusBus && dcMinusBus) {
+    if (curDcPlus && curDcMinus) {
       for (const es of estops) {
         es.sourceId = psus[0]?.id || null;
         es.sourceRole = '24V_PSU';
-        addWire(dcPlusBus.id, 'pin-0', es.id, 'top-0', 'DC24', 1.5);
-        addWire(es.id, 'bot-0', dcMinusBus.id, 'pin-0', 'DC0', 1.5);
+        addExtraWire(curDcPlus.id, 'pin-0', es.id, 'top-0', 'DC24', 1.5);
+        addExtraWire(es.id, 'bot-0', curDcMinus.id, 'pin-0', 'DC0', 1.5);
       }
     }
 
-    // Wire PLC CPUs
-    const plcs = components.filter((c) => c.type === 'PLC_CPU');
-    const primaryPlc = plcs[0];
-    for (const plc of plcs) {
-      const terms = getTerminalsForComponent(plc);
-      const lTerm = terms.find((t) => t.role === 'L1');
-      const nTerm = terms.find((t) => t.role === 'N');
-      const peTerm = terms.find((t) => t.role === 'PE');
-      const dcP = terms.find((t) => t.role === 'DC_PLUS');
-      const dcM = terms.find((t) => t.role === 'DC_MINUS');
-      const comTerm = terms.find((t) => t.role === 'COM');
-
-      if (lTerm && nTerm) {
-        plc.sourceId = secondaryAcSupply.id;
-        plc.sourceRole = 'Grid';
-        const supL1 = getPowerOutputTerminal(secondaryAcSupply, 'L1');
-        if (supL1) addWire(secondaryAcSupply.id, supL1.id, plc.id, lTerm.id, 'L1', 1.5);
-        addWire(nBus.id, 'pin-0', plc.id, nTerm.id, 'N', 1.5);
-        if (peTerm) addWire(plc.id, peTerm.id, peBus.id, 'pin-0', 'PE', 1.5);
-      } else if (dcP && dcM && dcPlusBus && dcMinusBus) {
-        plc.sourceId = psus[0]?.id || null;
-        plc.sourceRole = '24V_PSU';
-        addWire(dcPlusBus.id, 'pin-0', plc.id, dcP.id, 'DC24', 1.5);
-        addWire(plc.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 1.5);
-      }
-
-      if (comTerm) {
-        if (estops[0]) {
-          addWire(estops[0].id, 'bot-1', plc.id, comTerm.id, 'DC24', 1.5);
-        } else if (dcPlusBus) {
-          addWire(dcPlusBus.id, 'pin-0', plc.id, comTerm.id, 'DC24', 1.5);
-        } else {
-          const supL1 = getPowerOutputTerminal(secondaryAcSupply, 'L1');
-          if (supL1) addWire(secondaryAcSupply.id, supL1.id, plc.id, comTerm.id, 'L1', 1.5);
-        }
-      }
-    }
-
-    // Wire MOXA Gateways & Ethernet Switches
-    const gateways = components.filter((c) => c.type === 'MODBUS_GATEWAY' || c.type === 'ETH_SWITCH');
-    for (const gw of gateways) {
-      gw.sourceId = psus[0]?.id || null;
-      gw.sourceRole = '24V_PSU';
-      const terms = getTerminalsForComponent(gw);
-      const vPlus = terms.find((t) => t.role === 'DC_PLUS');
-      const vMinus = terms.find((t) => t.role === 'DC_MINUS');
-      const fg = terms.find((t) => t.role === 'PE');
-      if (vPlus && dcPlusBus) addWire(dcPlusBus.id, 'pin-0', gw.id, vPlus.id, 'DC24', 0.75);
-      if (vMinus && dcMinusBus) addWire(gw.id, vMinus.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
-      if (fg) addWire(gw.id, fg.id, peBus.id, 'pin-0', 'PE', 1.5);
-
-      if (gw.type === 'MODBUS_GATEWAY' && mainMeter) {
-        const mTerms = getTerminalsForComponent(mainMeter);
-        const meterRs485 =
-          mTerms.find((t) => t.id === 'bot-a') ||
-          mTerms.find((t) => t.side === 'bottom' && t.role === 'SIGNAL') ||
-          mTerms.find((t) => t.role === 'SIGNAL');
-        const gwRs485 = terms.find((t) => t.role === 'SIGNAL');
-        if (meterRs485 && gwRs485) {
-          addWire(mainMeter.id, meterRs485.id, gw.id, gwRs485.id, 'SIGNAL', 0.75);
-        }
-      }
-    }
-
-    // Wire Sensors -> PLC DI & Actuators/Contactors <- PLC DO
     const plcDiTerms = primaryPlc
       ? getTerminalsForComponent(primaryPlc).filter((t) => t.role === 'DI')
       : [];
@@ -765,93 +797,106 @@ export function generateWizardWithReport(
     let diIdx = 0;
     let doIdx = 0;
 
-    for (const sens of components.filter((c) => c.type === 'PROXIMITY_SENSOR')) {
-      sens.sourceId = psus[0]?.id || null;
-      sens.sourceRole = '24V_PSU';
-      if (dcPlusBus) addWire(dcPlusBus.id, 'pin-0', sens.id, 'top-0', 'DC24', 0.75);
-      if (primaryPlc && plcDiTerms[diIdx]) {
-        addWire(sens.id, 'bot-0', primaryPlc.id, plcDiTerms[diIdx].id, 'SIGNAL', 0.75);
-        diIdx++;
+    for (const tb of components.filter((c) => c.type === 'TERMINAL_BLOCK')) {
+      const tbTops = getTerminalsForComponent(tb).filter((t) => t.side === 'top');
+      if (curDcPlus && tbTops[0]?.role === 'DC_PLUS') {
+        addExtraWire(curDcPlus.id, 'pin-0', tb.id, tbTops[0].id, 'DC24', 1.5);
       }
-    }
-
-    const actuators = components.filter(
-      (c) =>
-        c.type === 'SOLENOID_VALVE' ||
-        c.type === 'VACUUM_GRIPPER' ||
-        c.type === 'RELAY_INTERFACE' ||
-        c.type === 'CONTACTOR'
-    );
-    for (const act of actuators) {
-      const terms = getTerminalsForComponent(act);
-      const a1 = terms.find((t) => t.role === 'COIL_A1');
-      const a2 = terms.find((t) => t.role === 'COIL_A2');
-
-      if (act.type === 'CONTACTOR') {
-        act.sourceId = secondaryAcSupply.id;
-        act.sourceRole = 'Grid';
-        const l1In = terms.find((t) => t.side === 'top' && t.role === 'L1');
-        const supL1 = getPowerOutputTerminal(secondaryAcSupply, 'L1');
-        if (supL1 && l1In) addWire(secondaryAcSupply.id, supL1.id, act.id, l1In.id, 'L1', 1.5);
-        if (a1 && primaryPlc && plcDoTerms.length > 0) {
-          const doTerm =
-            plcDoTerms.find(
-              (t) => getTerminalWireCount(draftProject.wires, primaryPlc.id, t.id) < MAX_WIRES_PER_PORT
-            ) || plcDoTerms[doIdx % plcDoTerms.length];
-          addWire(primaryPlc.id, doTerm.id, act.id, a1.id, 'SIGNAL', 0.75);
+      if (curDcMinus && tbTops[1]?.role === 'DC_MINUS') {
+        addExtraWire(tb.id, tbTops[1].id, curDcMinus.id, 'pin-0', 'DC0', 1.5);
+      }
+      for (const tt of tbTops) {
+        if (tt.role === 'SIGNAL' && primaryPlc && plcDiTerms[diIdx]) {
+          addExtraWire(tb.id, tt.id, primaryPlc.id, plcDiTerms[diIdx].id, 'SIGNAL', 0.75);
+          diIdx++;
+        } else if (tt.role === 'SIGNAL' && primaryPlc && plcDoTerms[doIdx]) {
+          addExtraWire(primaryPlc.id, plcDoTerms[doIdx].id, tb.id, tt.id, 'SIGNAL', 0.75);
           doIdx++;
-        }
-        if (a2) addWire(act.id, a2.id, nBus.id, 'pin-0', 'N', 1.5);
-      } else {
-        act.sourceId = primaryPlc?.id || psus[0]?.id || null;
-        act.sourceRole = '24V_PSU';
-        if (a1 && primaryPlc && plcDoTerms.length > 0) {
-          const doTerm =
-            plcDoTerms.find(
-              (t) => getTerminalWireCount(draftProject.wires, primaryPlc.id, t.id) < MAX_WIRES_PER_PORT
-            ) || plcDoTerms[doIdx % plcDoTerms.length];
-          addWire(primaryPlc.id, doTerm.id, act.id, a1.id, 'SIGNAL', 0.75);
-          doIdx++;
-        }
-        if (a2 && dcMinusBus) {
-          addWire(act.id, a2.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
         }
       }
     }
 
-    // Wire Indicators & Service Sockets
-    for (const ind of components.filter((c) => c.type === 'INDICATOR' || c.type === 'SERVICE_SOCKET')) {
-      ind.sourceId = acBranchSupply.id;
-      ind.sourceRole = 'Grid';
-      const terms = getTerminalsForComponent(ind);
+    for (const sock of components.filter((c) => c.type === 'SERVICE_SOCKET')) {
+      if (!acSupply) continue;
+      sock.sourceId = acSupply.id;
+      sock.sourceRole = 'Grid';
+      const terms = getTerminalsForComponent(sock);
       const lIn = terms.find((t) => t.role === 'L1');
       const nIn = terms.find((t) => t.role === 'N');
-      const supL1 = getPowerOutputTerminal(acBranchSupply, 'L1');
-      if (supL1 && lIn) addWire(acBranchSupply.id, supL1.id, ind.id, lIn.id, 'L1', 1.5);
-      if (nIn) addWire(ind.id, nIn.id, nBus.id, 'pin-0', 'N', 1.5);
+      const supSide = acSupply.supplyDirection === 'bottom' ? 'top' : 'bottom';
+      const supL1 = getTerminalsForComponent(acSupply).find(
+        (t) => t.side === supSide && t.role === 'L1'
+      );
+      if (supL1 && lIn) addExtraWire(acSupply.id, supL1.id, sock.id, lIn.id, 'L1', 1.5);
+      if (nIn && curNBus) addExtraWire(sock.id, nIn.id, curNBus.id, 'pin-0', 'N', 1.5);
     }
+
+    for (const vr of components.filter((c) => c.type === 'VOLTAGE_RELAY')) {
+      if (!acSupply || vr.id === mainIncomerCandidate?.id) continue;
+      const terms = getTerminalsForComponent(vr);
+      const lIn = terms.find((t) => t.side === 'top' && t.role === 'L1');
+      const nIn = terms.find((t) => t.side === 'top' && t.role === 'N');
+      const supSide = acSupply.supplyDirection === 'bottom' ? 'top' : 'bottom';
+      const supL1 = getTerminalsForComponent(acSupply).find(
+        (t) => t.side === supSide && t.role === 'L1'
+      );
+      if (supL1 && lIn) addExtraWire(acSupply.id, supL1.id, vr.id, lIn.id, 'L1', 1.5);
+      if (nIn && curNBus) addExtraWire(curNBus.id, 'pin-0', vr.id, nIn.id, 'N', 1.5);
+    }
+  } else {
+    void peBus;
   }
 
+  alignFieldCablesToTargets(draftProject);
   const project = resolveAllOverlaps(draftProject);
+  alignFieldCablesToTargets(project);
 
-  const rightExtraPx = Math.max(config.modulesPerRail, modulesPerRail) <= 8 ? 36 : 78;
+  // Calculate exact required dimensions considering true component heights, 3.5cm ducts, and cable glands
+  const targetMods = Math.max(config.modulesPerRail, modulesPerRail);
+  const rightExtraPx = targetMods <= 8 ? 36 : 78;
   const requiredWidthMm = Math.max(
     widthMm,
-    Math.ceil((RAIL_LEFT_X + Math.max(config.modulesPerRail, modulesPerRail) * MOD_WIDTH + rightExtraPx) / PANEL_PX_PER_MM)
+    Math.ceil((railLeftX + targetMods * MOD_WIDTH + rightExtraPx) / PANEL_PX_PER_MM / 10) * 10
   );
-  const totalReqMods = expanded.reduce((s, i) => s + i.defaultModules, 0);
-  const neededRailsForItems = Math.max(
-    config.railCount,
-    Math.ceil(totalReqMods / Math.max(4, Math.min(limits.maxModulesPerRail, config.modulesPerRail)))
+
+  const simSeparateAuto =
+    powerMods > 0 && autoMods > 0 && Math.max(config.railCount, boundedRailsCount) >= powerRailsNeeded + autoRailsNeeded;
+  const packedHeights = simulateNeededRailHeights(dinExpanded, Math.min(limits.maxModulesPerRail, targetMods), simSeparateAuto);
+  const effectiveNeededRails = Math.max(config.railCount, packedHeights.length);
+  const fullRailHeights: number[] = Array.from({ length: effectiveNeededRails }, (_, i) =>
+    Math.max(railHeights[i] ?? LAYOUT_DEVICE_HEIGHT, packedHeights[i] ?? LAYOUT_DEVICE_HEIGHT)
   );
-  const requiredHeightMm = Math.max(
-    heightMm,
-    Math.ceil((RAIL_START_Y + (neededRailsForItems - 1) * RAIL_STEP_Y + 94 + ENCLOSURE_PAD_PX) / PANEL_PX_PER_MM)
-  );
+  const exactRequiredPx = computeExactRequiredHeightPx(fullRailHeights, {
+    autoDucting: config.autoDucting,
+    hasTopCables,
+    hasBottomCables,
+  });
+  const computedReqHeightMm = Math.ceil(exactRequiredPx / PANEL_PX_PER_MM / 10) * 10;
+  const requiredHeightMm = Math.max(heightMm, computedReqHeightMm);
+
+  const verticalOverflow =
+    yPositions === null ||
+    droppedInterRailDuct ||
+    config.railCount > limits.maxRails;
+
+  const tallestMm = Math.round(Math.max(...fullRailHeights) / PANEL_PX_PER_MM);
+  let overflowReason: string | undefined;
+  if (overflowedItemsCount > 0) {
+    overflowReason = `${overflowedItemsCount} DIN component(s) exceed ${boundedRailsCount}×${modulesPerRail}m rail capacity (${widthMm}×${heightMm}mm).`;
+  } else if (verticalOverflow) {
+    overflowReason =
+      tallestMm > 80
+        ? `Height (${heightMm}mm) is too compact for ${effectiveNeededRails} rails with ${tallestMm}mm tall device${config.autoDucting ? ' & 3.5cm ducts' : ''}.`
+        : `Height (${heightMm}mm) is too compact for ${effectiveNeededRails} DIN rails${config.autoDucting ? ' & 3.5cm ducting' : ''}.`;
+  } else if (config.modulesPerRail > limits.maxModulesPerRail) {
+    overflowReason = `${config.modulesPerRail}m/rail exceeds active width (${widthMm}mm, max ${limits.maxModulesPerRail}m).`;
+  }
 
   return {
     project,
     overflowedItemsCount,
+    verticalOverflow,
+    overflowReason,
     widthMm,
     heightMm,
     maxFittingModulesPerRail: limits.maxModulesPerRail,

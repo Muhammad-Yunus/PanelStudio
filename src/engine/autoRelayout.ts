@@ -6,10 +6,14 @@ import {
   getActivePanelBounds,
   getBusbarRect,
   getComponentFamilyGroup,
+  getComponentHeightPx,
   getComponentTierOrder,
+  getDoorMountedComponentPosition,
   getPanelDimensionsMm,
+  getRailHeightForComponents,
   isBusbarPositionValid,
   isDuctPositionValid,
+  isPanelDoorMounted,
   isRailWithinBounds,
   LAYOUT_DEVICE_HEIGHT,
   LAYOUT_DUCT_WIDTH_PX,
@@ -52,6 +56,8 @@ export const STANDARD_ENCLOSURE_SIZES: StandardEnclosureSize[] = [
   { widthMm: 600, heightMm: 1000, label: '600×1000' },
   { widthMm: 1000, heightMm: 640, label: '1000×640' },
   { widthMm: 800, heightMm: 1000, label: '800×1000' },
+  { widthMm: 800, heightMm: 1200, label: '800×1200' },
+  { widthMm: 800, heightMm: 1400, label: '800×1400' },
   { widthMm: 1000, heightMm: 1200, label: '1000×1200' },
 ];
 
@@ -98,46 +104,93 @@ export interface OptimalPanelSizeResult {
   }>;
 }
 
+export interface AutoDuctOptions {
+  hasTopCables?: boolean;
+  hasBottomCables?: boolean;
+}
+
 export function buildAutoDuctsForRails(
   rails: DinRail[],
   includeVertical = true,
-  bounds?: ActivePanelBounds
+  bounds?: ActivePanelBounds,
+  components?: PanelComponent[],
+  options?: AutoDuctOptions
 ): CableDuct[] {
   if (rails.length === 0) return [];
   const sortedRails = [...rails].sort((a, b) => a.y - b.y);
+  const railHeights = sortedRails.map((r) => getRailHeightForComponents(r.id, components));
   const minRailX = Math.min(...sortedRails.map((r) => r.x ?? 120));
   const maxRightX = Math.max(...sortedRails.map((r) => (r.x ?? 120) + r.modulesCapacity * LAYOUT_MOD_WIDTH));
 
-  // Reserve left vertical busbar zone (bounds.x+4 .. leftDuctX-4), then place Left Riser vertical duct
-  const minDuctStartX = bounds ? bounds.x + 40 : 54;
+  // Reserve left vertical busbar zone (1 or 2 columns), then place Left Riser vertical duct
+  const hasTwoBusCols = bounds ? minRailX >= bounds.x + 128 : minRailX >= 142;
+  const minDuctStartX = bounds ? bounds.x + (hasTwoBusCols ? 74 : 42) : hasTwoBusCols ? 88 : 56;
   const maxSafeLeftDuctX = Math.max(bounds ? bounds.x + 2 : 16, minRailX - LAYOUT_DUCT_WIDTH_PX - 4);
   const leftDuctX = Math.min(maxSafeLeftDuctX, Math.max(minDuctStartX, minRailX - 66));
 
   const rawRightX = bounds
-    ? Math.min(bounds.right - 6, Math.max(maxRightX + 18, leftDuctX + 200))
+    ? Math.min(
+        bounds.right - 6,
+        Math.max(
+          maxRightX + (includeVertical && bounds.widthMm >= 500 ? 16 + LAYOUT_DUCT_WIDTH_PX : 18),
+          leftDuctX + 200
+        )
+      )
     : maxRightX + 26;
   const hLen = Math.max(160, rawRightX - leftDuctX);
-  const topY = bounds ? bounds.y + 6 : 20;
+
+  const firstRailTop = sortedRails[0].y - (railHeights[0] ?? LAYOUT_DEVICE_HEIGHT) / 2;
+  const topCableZoneY = bounds ? bounds.y + (options?.hasTopCables ? 34 : 6) : 20;
+  const rawTopDuctY = Math.max(
+    topCableZoneY,
+    Math.min(
+      firstRailTop - LAYOUT_DUCT_WIDTH_PX - 6,
+      Math.round((topCableZoneY + firstRailTop - LAYOUT_DUCT_WIDTH_PX) / 2)
+    )
+  );
+  const hasTopDuct = firstRailTop - topCableZoneY >= LAYOUT_DUCT_WIDTH_PX + 8;
+
+  const topY = hasTopDuct
+    ? rawTopDuctY
+    : bounds
+    ? bounds.y + (options?.hasTopCables ? 34 : 6)
+    : 20;
+
   const lastY = sortedRails[sortedRails.length - 1].y;
-  const maxBotY = bounds ? bounds.bottom - LAYOUT_DUCT_WIDTH_PX - 6 : lastY + 94;
-  const rawBotY = Math.min(maxBotY, lastY + 94);
-  const hasBottomDuct = rawBotY >= lastY + LAYOUT_DEVICE_HEIGHT / 2 + 8;
+  const lastH = railHeights[railHeights.length - 1] ?? LAYOUT_DEVICE_HEIGHT;
+  const bottomCablePad = options?.hasBottomCables ? 38 : 6;
+  const maxBotY = bounds ? bounds.bottom - LAYOUT_DUCT_WIDTH_PX - bottomCablePad : lastY + lastH / 2 + 18;
+  const rawBotY = Math.min(maxBotY, lastY + lastH / 2 + 18);
+  const hasBottomDuct = rawBotY >= lastY + lastH / 2 + 8;
   const vEndY = bounds
     ? Math.min(
-        bounds.bottom - 6,
-        hasBottomDuct ? rawBotY + LAYOUT_DUCT_WIDTH_PX : lastY + LAYOUT_DEVICE_HEIGHT / 2 + 10
+        bounds.bottom - bottomCablePad,
+        hasBottomDuct ? rawBotY + LAYOUT_DUCT_WIDTH_PX : lastY + lastH / 2 + 10
       )
     : rawBotY + LAYOUT_DUCT_WIDTH_PX;
   const vLen = Math.max(140, vEndY - topY);
 
   const rawDucts: CableDuct[] = [];
 
+  if (hasTopDuct) {
+    rawDucts.push({
+      id: 'duct-ai-top',
+      label: 'Top Trunking',
+      orientation: 'horizontal',
+      x: leftDuctX,
+      y: rawTopDuctY,
+      lengthPx: hLen,
+      widthMm: 35,
+    });
+  }
+
   for (let i = 0; i < sortedRails.length - 1; i++) {
-    const centerGap = sortedRails[i + 1].y - sortedRails[i].y;
-    if (centerGap < LAYOUT_DEVICE_HEIGHT + LAYOUT_DUCT_WIDTH_PX + 10) {
+    const rBot = sortedRails[i].y + railHeights[i] / 2;
+    const nextTop = sortedRails[i + 1].y - railHeights[i + 1] / 2;
+    if (nextTop - rBot < LAYOUT_DUCT_WIDTH_PX + 10) {
       continue; // Not enough inter-rail clearance for a 3.5cm horizontal duct
     }
-    const gapMid = Math.round((sortedRails[i].y + sortedRails[i + 1].y) / 2 - LAYOUT_DUCT_WIDTH_PX / 2);
+    const gapMid = Math.round((rBot + nextTop) / 2 - LAYOUT_DUCT_WIDTH_PX / 2);
     rawDucts.push({
       id: `duct-ai-mid-${i + 1}`,
       label: `Inter-Rail ${i + 1}`,
@@ -172,7 +225,7 @@ export function buildAutoDuctsForRails(
       widthMm: 35,
     });
     const rightDuctX = leftDuctX + hLen - LAYOUT_DUCT_WIDTH_PX;
-    if (!bounds || (bounds.widthMm >= 520 && rightDuctX >= maxRightX + 18)) {
+    if (!bounds || (bounds.widthMm >= 500 && rightDuctX >= maxRightX + 12)) {
       rawDucts.push({
         id: 'duct-ai-right',
         label: 'Right Riser',
@@ -235,38 +288,61 @@ function packComponentsAcrossRails(
   return { railsNeeded: rIdx + 1, placements };
 }
 
-function computeVerticalRailPositions(
+export function computeVerticalRailPositions(
   bounds: ActivePanelBounds,
-  railCount: number
+  railCount: number,
+  railHeights?: number[],
+  options?: AutoDuctOptions
 ): number[] | null {
   if (railCount <= 0) return [];
-  const minCenterY = bounds.y + LAYOUT_DEVICE_HEIGHT / 2 + 8; // bounds.y + 84
-  const maxCenterY = bounds.bottom - LAYOUT_DEVICE_HEIGHT / 2 - 8;
+  const hOf = (i: number) => railHeights?.[i] ?? LAYOUT_DEVICE_HEIGHT;
+  const topHalf = hOf(0) / 2;
+  const botHalf = hOf(railCount - 1) / 2;
+  const minCenterY = bounds.y + topHalf + (options?.hasTopCables ? 30 : 8);
+  const maxCenterY = bounds.bottom - botHalf - (options?.hasBottomCables ? 30 : 8);
 
   if (railCount === 1) {
-    const y = Math.min(maxCenterY, Math.max(minCenterY, 132));
+    const withTopDuct = bounds.y + topHalf + (options?.hasTopCables ? 86 : 58);
+    const preferred =
+      withTopDuct <= bounds.bottom - botHalf - (options?.hasBottomCables ? 64 : 12)
+        ? withTopDuct
+        : Math.max(minCenterY, bounds.y + topHalf + 14);
+    const y = Math.min(maxCenterY, preferred);
     return y <= maxCenterY ? [Math.round(y)] : null;
   }
 
-  // Prefer keeping room for bottom trunking (bottomReserve ~ 128px), fallback to 86px if tight
-  const reserves = [128, 86];
-  for (const bottomReserve of reserves) {
-    const startMin = Math.max(minCenterY, bounds.y + 88);
-    const maxLastY = bounds.bottom - bottomReserve;
-    const availSpan = maxLastY - startMin;
+  // Prefer reserving room for Top Trunking, Inter-Rail 3.5cm ducts, Bottom Trunking, and cable entry glands; fall back gracefully if tight
+  const topCableExtra = options?.hasTopCables ? 34 : 8;
+  const botCableExtra = options?.hasBottomCables ? 38 : 6;
+  const plans = [
+    { topReserve: topCableExtra + LAYOUT_DUCT_WIDTH_PX + 10, bottomReserve: botCableExtra + LAYOUT_DUCT_WIDTH_PX + 14, interRailPad: 24, withDuct: true },
+    { topReserve: topCableExtra + LAYOUT_DUCT_WIDTH_PX + 8, bottomReserve: botCableExtra + LAYOUT_DUCT_WIDTH_PX + 10, interRailPad: 14, withDuct: true },
+    { topReserve: options?.hasTopCables ? 38 : 12, bottomReserve: botCableExtra + LAYOUT_DUCT_WIDTH_PX + 10, interRailPad: 12, withDuct: true },
+    { topReserve: options?.hasTopCables ? 28 : 12, bottomReserve: options?.hasBottomCables ? 28 : 12, interRailPad: 20, withDuct: false },
+  ];
+  for (const { topReserve, bottomReserve, interRailPad, withDuct } of plans) {
+    const startMin = Math.max(minCenterY, bounds.y + topHalf + topReserve);
+    const maxLastCenterY = bounds.bottom - botHalf - bottomReserve;
+    const availSpan = maxLastCenterY - startMin;
     if (availSpan <= 0) continue;
 
-    const maxStep = Math.floor(availSpan / (railCount - 1));
-    // Minimum step >= 206 allows centered 42px Inter-Rail duct with valid clearance
-    const minStepWithDuct = LAYOUT_DEVICE_HEIGHT + LAYOUT_DUCT_WIDTH_PX + 12; // 206px
-    const minStepBare = LAYOUT_DEVICE_HEIGHT + 20; // 172px
-    const minReq = bottomReserve === 128 ? minStepWithDuct : minStepBare;
-    if (maxStep < minReq) continue;
+    const minGaps: number[] = [];
+    let sumMinGaps = 0;
+    for (let i = 0; i < railCount - 1; i++) {
+      const gap = hOf(i) / 2 + hOf(i + 1) / 2 + (withDuct ? LAYOUT_DUCT_WIDTH_PX + interRailPad : interRailPad);
+      minGaps.push(gap);
+      sumMinGaps += gap;
+    }
+    if (availSpan < sumMinGaps) continue;
 
-    const step = Math.min(242, maxStep);
-    const spare = Math.max(0, availSpan - step * (railCount - 1));
-    const startY = Math.round(Math.min(132, startMin + Math.min(20, spare * 0.2)));
-    const ys = Array.from({ length: railCount }, (_, i) => Math.round(startY + i * step));
+    const extra = availSpan - sumMinGaps;
+    const perGapExtra = Math.min(36, Math.floor(extra / (railCount - 1)));
+    const spareAfterGaps = Math.max(0, extra - perGapExtra * (railCount - 1));
+    const startY = Math.round(startMin + Math.min(18, spareAfterGaps * 0.2));
+    const ys: number[] = [startY];
+    for (let i = 0; i < railCount - 1; i++) {
+      ys.push(Math.round(ys[i] + minGaps[i] + perGapExtra));
+    }
     if (ys[ys.length - 1] <= maxCenterY && ys[0] >= minCenterY) {
       return ys;
     }
@@ -363,9 +439,19 @@ function adaptAndPlaceBusbars(
 
   for (const b of sortedBusbars) {
     let foundPos: { x: number; y: number; orientation: 'vertical' | 'horizontal'; terminalsCount: number } | null = null;
+    const isPhaseOrDcCol =
+      b.kind === 'L' ||
+      b.kind === 'L1' ||
+      b.kind === 'L2' ||
+      b.kind === 'L3' ||
+      b.kind === 'DC24_PLUS' ||
+      b.kind === 'DC12_PLUS' ||
+      b.kind === 'DC5_PLUS';
+    const preferredCols =
+      leftBusColumns === 2 && isPhaseOrDcCol ? [colXs[1], colXs[0]] : colXs;
 
     // Try vertical columns on the far left (respecting left riser clearance)
-    for (const colX of colXs) {
+    for (const colX of preferredCols) {
       const maxY = bounds.bottom - (b.terminalsCount * 18 + 14);
       for (let tryY = minCenterY; tryY <= maxY; tryY += 8) {
         const probe: BusbarBlock = { ...b, orientation: 'vertical', x: colX, y: tryY };
@@ -472,9 +558,11 @@ export function tryRelayoutToTargetSize(
     busbars: [],
   });
 
+  const rawDinComps = project.components.filter((c) => !isPanelDoorMounted(c));
+  const rawDoorComps = project.components.filter((c) => isPanelDoorMounted(c));
   const orderedComps = (groupSimilar
-    ? sortComponentsTopDownGrouped(project.components)
-    : [...project.components]
+    ? sortComponentsTopDownGrouped(rawDinComps)
+    : [...rawDinComps]
   ).map((c) => ({ ...c }));
 
   const usedModules = Number(orderedComps.reduce((s, c) => s + c.modules, 0).toFixed(2));
@@ -492,18 +580,32 @@ export function tryRelayoutToTargetSize(
     hasFullInterRailDucts: false,
   };
 
-  // Try 1 left busbar column (normal: railX = bounds.x + 106 = 120px, or slightly tighter 104px if helpful),
-  // and if busbars don't stack in 1 column, try 2 left busbar columns (railX = bounds.x + 136 = 150px).
-  const columnPlans: Array<{ busCols: 1 | 2; railX: number }> = [
-    { busCols: 1, railX: bounds.x + 106 }, // standard 120px left margin (fits 8m in 300mm, 12m in 400mm)
-    { busCols: 1, railX: bounds.x + 90 },  // compact 104px left margin (squeezes +0.3..1 module when tight)
-    { busCols: 2, railX: bounds.x + 136 }, // dual busbar columns for 3+ tall busbars
-  ];
+  const hasTopCables = (project.cables || []).some((c) => c.entrySide === 'top');
+  const hasBottomCables = (project.cables || []).some((c) => c.entrySide === 'bottom');
+  const hasPhaseBusbars = project.busbars.some(
+    (b) => b.kind === 'L' || b.kind === 'L1' || b.kind === 'L2' || b.kind === 'L3'
+  );
+
+  const rightMargins = widthMm >= 500 ? [62, 15] : [15];
+  const basePlans: Array<{ busCols: 1 | 2; railX: number }> = hasPhaseBusbars
+    ? [
+        { busCols: 2, railX: bounds.x + 136 }, // dual busbar columns: Col 1 (PE, N), Col 2 (L1, L2, L3)
+        { busCols: 1, railX: bounds.x + 106 },
+        { busCols: 1, railX: bounds.x + 90 },
+      ]
+    : [
+        { busCols: 1, railX: bounds.x + 106 }, // standard 120px left margin (fits 8m in 300mm, 12m in 400mm)
+        { busCols: 1, railX: bounds.x + 90 },  // compact 104px left margin (squeezes +0.3..1 module when tight)
+        { busCols: 2, railX: bounds.x + 136 }, // dual busbar columns for 3+ tall busbars
+      ];
+  const columnPlans = basePlans.flatMap((bp) =>
+    rightMargins.map((rightMargin) => ({ ...bp, rightMargin }))
+  );
 
   let bestFailReason = `Enclosure ${widthMm}×${heightMm}mm is too small for the current components.`;
 
   for (const plan of columnPlans) {
-    const usableRailWidth = bounds.right - 15 - plan.railX;
+    const usableRailWidth = bounds.right - plan.rightMargin - plan.railX;
     const rawModsPerRail = Math.floor(usableRailWidth / LAYOUT_MOD_WIDTH);
     const maxModsPerRail = Math.min(36, rawModsPerRail);
     const modsPerRail =
@@ -537,7 +639,19 @@ export function tryRelayoutToTargetSize(
     ).filter((cnt) => cnt >= minNeededRails && cnt <= 6);
 
     for (const rCount of candidateRailCounts) {
-      const yPositions = computeVerticalRailPositions(bounds, rCount);
+      const railHeights = Array.from({ length: rCount }, () => LAYOUT_DEVICE_HEIGHT);
+      for (const p of packed.placements) {
+        if (p.railIndex < rCount) {
+          railHeights[p.railIndex] = Math.max(
+            railHeights[p.railIndex],
+            getComponentHeightPx(p.comp)
+          );
+        }
+      }
+      const yPositions = computeVerticalRailPositions(bounds, rCount, railHeights, {
+        hasTopCables,
+        hasBottomCables,
+      });
       if (!yPositions) {
         bestFailReason = `Height ${heightMm}mm cannot vertically fit ${rCount} DIN rail(s) (${usedModules}m total).`;
         continue;
@@ -551,20 +665,23 @@ export function tryRelayoutToTargetSize(
         y: yPos,
       }));
 
-      // Verify all rails stay inside active bounds
-      if (candidateRails.some((r) => !isRailWithinBounds(r, bounds))) {
-        bestFailReason = `DIN rail overflows ${widthMm}×${heightMm}mm active bounds.`;
-        continue;
-      }
-
       const placedComps: PanelComponent[] = packed.placements.map((p) => ({
         ...p.comp,
         railId: candidateRails[p.railIndex].id,
         positionMod: p.posMod,
       }));
 
-      // Build seamless perimeter/inter-rail 3.5cm ducts (shifted if 2 busbar columns)
-      const builtDucts = buildAutoDuctsForRails(candidateRails, true, bounds).filter((d) =>
+      // Verify all rails stay inside active bounds (including tall MCCBs)
+      if (candidateRails.some((r) => !isRailWithinBounds(r, bounds, placedComps))) {
+        bestFailReason = `DIN rail overflows ${widthMm}×${heightMm}mm active bounds.`;
+        continue;
+      }
+
+      // Build seamless perimeter/inter-rail 3.5cm ducts (including Top Trunking & cable clearances)
+      const builtDucts = buildAutoDuctsForRails(candidateRails, true, bounds, placedComps, {
+        hasTopCables,
+        hasBottomCables,
+      }).filter((d) =>
         isDuctPositionValid(
           {
             settings: baseSettings,
@@ -612,11 +729,21 @@ export function tryRelayoutToTargetSize(
         continue;
       }
 
+      const placedDoorComps: PanelComponent[] = rawDoorComps.map((dc, dIdx) => {
+        const pos = getDoorMountedComponentPosition(dc, bounds, dIdx);
+        return {
+          ...dc,
+          mountType: 'panel_door',
+          mountX: pos.x,
+          mountY: pos.y,
+        };
+      });
+
       const candidateProject: PanelProject = {
         ...project,
         settings: baseSettings,
         rails: candidateRails,
-        components: placedComps,
+        components: [...placedComps, ...placedDoorComps],
         ducts: cleanDucts,
         busbars: busResult.busbars,
         combBusbars: [],
@@ -629,7 +756,11 @@ export function tryRelayoutToTargetSize(
         continue;
       }
 
-      const lastBottomPx = candidateRails[candidateRails.length - 1].y + LAYOUT_DEVICE_HEIGHT / 2;
+      const lastRailH = getRailHeightForComponents(
+        candidateRails[candidateRails.length - 1].id,
+        placedComps
+      );
+      const lastBottomPx = candidateRails[candidateRails.length - 1].y + lastRailH / 2;
       const emptyBottomMm = Math.max(0, Math.round((bounds.bottom - lastBottomPx) / PANEL_PX_PER_MM));
       const totalCap = candidateRails.reduce((s, r) => s + r.modulesCapacity, 0);
       const railUtilizationPct = totalCap > 0 ? Math.round((usedModules / totalCap) * 100) : 0;

@@ -39,23 +39,23 @@ export type DeviceType =
   | 'MULTIFUNCTION_RELAY'
   | 'METER'
   | 'INDICATOR'
-  | 'LED_PSU'
   | 'DC_PSU'
   | 'CROSS_MODULE'
   | 'PLC_CPU'
   | 'PLC_IO'
   | 'MODBUS_GATEWAY'
   | 'ETH_SWITCH'
-  | 'SOLENOID_VALVE'
-  | 'VACUUM_GRIPPER'
-  | 'PROXIMITY_SENSOR'
   | 'RELAY_INTERFACE'
   | 'ESTOP_STATION'
   | 'TERMINAL_BLOCK'
   | 'BLANKING_PLATE'
   | 'SERVICE_SOCKET'
   | 'WIRING_DUCT'
-  | 'BUSBAR';
+  | 'BUSBAR'
+  | 'CABLE_IN'
+  | 'CABLE_OUT';
+
+export type MountType = 'din_rail' | 'panel_door' | 'backplate';
 
 export type TerminalRole =
   | 'L1'
@@ -94,6 +94,8 @@ export interface CatalogItem {
   sku: string;
   defaultPoles: '1P' | '2P' | '3P' | '4P' | '24VDC';
   defaultModules: number;
+  defaultHeightPx?: number;
+  defaultMountType?: MountType;
   requiresThreePhase?: boolean;
   defaultRatingA: number;
   defaultCurve?: 'B' | 'C' | 'D';
@@ -113,9 +115,13 @@ export interface PanelComponent {
   brand: BrandId;
   series: string;
   sku: string;
+  mountType?: MountType;
+  mountX?: number;
+  mountY?: number;
   railId: string;
   positionMod: number;
   modules: number;
+  heightPx?: number;
   poles: '1P' | '2P' | '3P' | '4P' | '24VDC';
   name: string;
   ratingA: number;
@@ -242,6 +248,27 @@ export interface PlcRung {
   output: { address: string; description: string; latched?: boolean };
 }
 
+export type FieldCableType = 'NYM' | 'NYY' | 'NYFGBY' | 'NYMHY' | 'N2XY' | 'NYA' | 'LIYCY';
+
+export type FieldCableDirection = 'in' | 'out';
+
+export interface PanelCable {
+  id: string;
+  direction: FieldCableDirection;
+  cableType: FieldCableType;
+  label: string;
+  cores: number;
+  crossSectionMm2: number;
+  lengthM: number;
+  installMethod: 'in_wall' | 'conduit' | 'tray' | 'free_air' | 'underground';
+  glandSize?: string;
+  entrySide: 'top' | 'bottom';
+  x: number;
+  targetEntityId?: string;
+  phaseAssignment?: 'L1' | 'L2' | 'L3' | '3P';
+  destinationNote?: string;
+}
+
 export interface PanelProject {
   id: string;
   name: string;
@@ -252,6 +279,7 @@ export interface PanelProject {
   busbars: BusbarBlock[];
   combBusbars: CombBusbar[];
   ducts?: CableDuct[];
+  cables?: PanelCable[];
   wires: WireConnection[];
   plcProgram: PlcRung[];
   isPublic?: boolean;
@@ -310,6 +338,7 @@ export interface SimulationResult {
   totalCurrentA: number;
   panelUtilizationPct: number;
   componentStates: Record<string, ComponentElectricalState>;
+  cableStates?: Record<string, { energized: boolean; terminals: Record<string, TerminalElectricalState> }>;
   energizedWireIds: Record<string, boolean>;
   faultedWireIds: Record<string, boolean>;
   plcPowerOk: boolean;

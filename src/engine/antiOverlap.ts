@@ -9,6 +9,7 @@ import type {
 
 export const LAYOUT_MOD_WIDTH = 52;
 export const LAYOUT_DEVICE_HEIGHT = 152;
+export const MCCB_NSX250_HEIGHT_PX = 322; // 161mm real height at 2px/mm panel scale
 export const LAYOUT_RAIL_LEFT_X = 95;
 export const LAYOUT_DUCT_WIDTH_PX = 42;
 export const MIN_RAIL_STEP_Y = 250;
@@ -53,23 +54,133 @@ export function rectsOverlap(a: Rect, b: Rect, pad = 0): boolean {
   );
 }
 
-export function getRailBoundsRect(rail: DinRail, padY = 6): Rect {
+export function getCatalogItemHeightPx(item: {
+  id?: string;
+  series?: string;
+  defaultHeightPx?: number;
+}): number {
+  if (
+    typeof item.defaultHeightPx === 'number' &&
+    Number.isFinite(item.defaultHeightPx) &&
+    item.defaultHeightPx >= LAYOUT_DEVICE_HEIGHT
+  ) {
+    return item.defaultHeightPx;
+  }
+  if (item.id === 'cat-mcb-schneider-nsx250n' || item.series?.includes('NSX250')) {
+    return MCCB_NSX250_HEIGHT_PX;
+  }
+  return LAYOUT_DEVICE_HEIGHT;
+}
+
+export const DOOR_PILOT_SIZE_PX = 54;
+
+export function isPanelDoorMounted(
+  comp: Partial<Pick<PanelComponent, 'mountType' | 'type'>>
+): boolean {
+  return comp.mountType === 'panel_door' || comp.type === 'INDICATOR';
+}
+
+export function getDoorMountedComponentPosition(
+  comp: Pick<PanelComponent, 'mountX' | 'mountY' | 'positionMod'>,
+  bounds: ActivePanelBounds,
+  fallbackIndex = 0
+): { x: number; y: number } {
+  const minX = bounds.x + 8;
+  const maxX = Math.max(minX, bounds.right - DOOR_PILOT_SIZE_PX - 8);
+  const minY = bounds.y + 8;
+  const maxY = Math.max(minY, bounds.bottom - DOOR_PILOT_SIZE_PX - 8);
+  const rawX =
+    typeof comp.mountX === 'number' && Number.isFinite(comp.mountX)
+      ? comp.mountX
+      : Math.max(minX, bounds.right - 72 - fallbackIndex * 66);
+  const rawY =
+    typeof comp.mountY === 'number' && Number.isFinite(comp.mountY)
+      ? comp.mountY
+      : bounds.y + 10;
+  return {
+    x: Math.round(Math.max(minX, Math.min(maxX, rawX))),
+    y: Math.round(Math.max(minY, Math.min(maxY, rawY))),
+  };
+}
+
+export function getDoorMountedRect(
+  comp: Pick<PanelComponent, 'mountX' | 'mountY' | 'positionMod'>,
+  bounds: ActivePanelBounds,
+  fallbackIndex = 0
+): Rect {
+  const pos = getDoorMountedComponentPosition(comp, bounds, fallbackIndex);
+  return {
+    x: pos.x,
+    y: pos.y,
+    w: DOOR_PILOT_SIZE_PX,
+    h: DOOR_PILOT_SIZE_PX,
+  };
+}
+
+export function getComponentHeightPx(
+  comp: Pick<PanelComponent, 'catalogId' | 'series' | 'heightPx'> &
+    Partial<Pick<PanelComponent, 'type' | 'mountType'>>
+): number {
+  if (isPanelDoorMounted(comp)) {
+    return DOOR_PILOT_SIZE_PX;
+  }
+  if (
+    typeof comp.heightPx === 'number' &&
+    Number.isFinite(comp.heightPx) &&
+    comp.heightPx >= LAYOUT_DEVICE_HEIGHT
+  ) {
+    return comp.heightPx;
+  }
+  if (comp.catalogId === 'cat-mcb-schneider-nsx250n' || comp.series?.includes('NSX250')) {
+    return MCCB_NSX250_HEIGHT_PX;
+  }
+  return LAYOUT_DEVICE_HEIGHT;
+}
+
+export function getRailHeightForComponents(
+  railId: string,
+  components?: Array<
+    Pick<PanelComponent, 'railId' | 'catalogId' | 'series' | 'heightPx'> &
+      Partial<Pick<PanelComponent, 'type' | 'mountType'>>
+  >
+): number {
+  let maxH = LAYOUT_DEVICE_HEIGHT;
+  if (!components) return maxH;
+  for (const c of components) {
+    if (isPanelDoorMounted(c)) continue;
+    if (c.railId === railId) {
+      maxH = Math.max(maxH, getComponentHeightPx(c));
+    }
+  }
+  return maxH;
+}
+
+export function getRailBoundsRect(
+  rail: DinRail,
+  padY = 6,
+  components?: Array<
+    Pick<PanelComponent, 'railId' | 'catalogId' | 'series' | 'heightPx'> &
+      Partial<Pick<PanelComponent, 'type' | 'mountType'>>
+  >
+): Rect {
   const railX = rail.x ?? LAYOUT_RAIL_LEFT_X;
+  const h = getRailHeightForComponents(rail.id, components);
   return {
     x: railX - 15,
-    y: rail.y - LAYOUT_DEVICE_HEIGHT / 2 - padY,
+    y: rail.y - h / 2 - padY,
     w: rail.modulesCapacity * LAYOUT_MOD_WIDTH + 30,
-    h: LAYOUT_DEVICE_HEIGHT + padY * 2,
+    h: h + padY * 2,
   };
 }
 
 export function getComponentRect(comp: PanelComponent, rail: DinRail): Rect {
   const railX = rail.x ?? LAYOUT_RAIL_LEFT_X;
+  const h = getComponentHeightPx(comp);
   return {
     x: railX + comp.positionMod * LAYOUT_MOD_WIDTH,
-    y: rail.y - LAYOUT_DEVICE_HEIGHT / 2,
+    y: rail.y - h / 2,
     w: comp.modules * LAYOUT_MOD_WIDTH,
-    h: LAYOUT_DEVICE_HEIGHT,
+    h,
   };
 }
 
@@ -107,12 +218,19 @@ export function computeMinRequiredPanelMm(
   let maxBottomPx = 0;
 
   for (const rail of project.rails) {
-    const r = getRailBoundsRect(rail, 6);
+    const r = getRailBoundsRect(rail, 6, project.components);
     maxRightPx = Math.max(maxRightPx, r.x + r.w);
     maxBottomPx = Math.max(maxBottomPx, r.y + r.h);
   }
 
   for (const comp of project.components) {
+    if (isPanelDoorMounted(comp)) {
+      if (typeof comp.mountX === 'number' && typeof comp.mountY === 'number') {
+        maxRightPx = Math.max(maxRightPx, comp.mountX + DOOR_PILOT_SIZE_PX);
+        maxBottomPx = Math.max(maxBottomPx, comp.mountY + DOOR_PILOT_SIZE_PX);
+      }
+      continue;
+    }
     const rail = project.rails.find((r) => r.id === comp.railId);
     if (!rail) continue;
     const r = getComponentRect(comp, rail);
@@ -201,8 +319,12 @@ export function isRectInsideBounds(
   );
 }
 
-export function isRailWithinBounds(rail: DinRail, bounds: ActivePanelBounds): boolean {
-  return isRectInsideBounds(getRailBoundsRect(rail, 6), bounds);
+export function isRailWithinBounds(
+  rail: DinRail,
+  bounds: ActivePanelBounds,
+  components?: Array<Pick<PanelComponent, 'railId' | 'catalogId' | 'series' | 'heightPx'>>
+): boolean {
+  return isRectInsideBounds(getRailBoundsRect(rail, 6, components), bounds);
 }
 
 export function clampDuctToBounds<
@@ -241,19 +363,22 @@ export function isRailPositionValid(
 ): boolean {
   const bounds = getActivePanelBounds(project);
   if (candidate.modulesCapacity < 2) return false;
-  if (!isRailWithinBounds(candidate, bounds)) return false;
+  if (!isRailWithinBounds(candidate, bounds, project.components)) return false;
 
   const railX = candidate.x ?? LAYOUT_RAIL_LEFT_X;
-  const candBoundsRect = getRailBoundsRect(candidate, 6);
+  const railH = getRailHeightForComponents(candidate.id, project.components);
+  const candBoundsRect = getRailBoundsRect(candidate, 6, project.components);
   const candCoreRect: Rect = {
     x: railX,
-    y: candidate.y - LAYOUT_DEVICE_HEIGHT / 2,
+    y: candidate.y - railH / 2,
     w: candidate.modulesCapacity * LAYOUT_MOD_WIDTH,
-    h: LAYOUT_DEVICE_HEIGHT,
+    h: railH,
   };
 
   // Mounted components on this rail must fit inside new capacity and not overlap ducts/busbars
-  const mounted = project.components.filter((c) => c.railId === candidate.id);
+  const mounted = project.components.filter(
+    (c) => !isPanelDoorMounted(c) && c.railId === candidate.id
+  );
   for (const comp of mounted) {
     if (comp.positionMod + comp.modules > candidate.modulesCapacity + 0.01) {
       return false;
@@ -271,7 +396,7 @@ export function isRailPositionValid(
   // Must not overlap any other DIN rail (vertical or horizontal)
   for (const other of project.rails) {
     if (other.id === (excludeRailId ?? candidate.id)) continue;
-    if (rectsOverlap(candBoundsRect, getRailBoundsRect(other, 6), 4)) {
+    if (rectsOverlap(candBoundsRect, getRailBoundsRect(other, 6, project.components), 4)) {
       return false;
     }
   }
@@ -302,10 +427,11 @@ export function resolveRailPosition(
 ): { x: number; y: number } {
   const bounds = getActivePanelBounds(project);
   const railW = candidate.modulesCapacity * LAYOUT_MOD_WIDTH;
+  const railH = getRailHeightForComponents(candidate.id, project.components);
   const minX = bounds.x + 15;
   const maxX = Math.max(minX, bounds.right - 15 - railW);
-  const minY = bounds.y + LAYOUT_DEVICE_HEIGHT / 2 + 6;
-  const maxY = Math.max(minY, bounds.bottom - LAYOUT_DEVICE_HEIGHT / 2 - 6);
+  const minY = bounds.y + railH / 2 + 6;
+  const maxY = Math.max(minY, bounds.bottom - railH / 2 - 6);
 
   const clampedX = Math.max(minX, Math.min(maxX, Math.round(candidate.x ?? LAYOUT_RAIL_LEFT_X)));
   const clampedY = Math.max(minY, Math.min(maxY, Math.round(candidate.y)));
@@ -525,8 +651,9 @@ function findBestAdaptiveDuctForOrientation(
 
     for (let i = 0; i < sortedRails.length; i++) {
       const r = sortedRails[i];
-      const rTop = r.y - LAYOUT_DEVICE_HEIGHT / 2;
-      const rBot = r.y + LAYOUT_DEVICE_HEIGHT / 2;
+      const rH = getRailHeightForComponents(r.id, project.components);
+      const rTop = r.y - rH / 2;
+      const rBot = r.y + rH / 2;
       addY(rTop - LAYOUT_DUCT_WIDTH_PX - 6);
       addY(rBot + 6);
       if (i === 0) {
@@ -538,7 +665,8 @@ function findBestAdaptiveDuctForOrientation(
         addY(botMid);
       }
       if (i < sortedRails.length - 1) {
-        const nextTop = sortedRails[i + 1].y - LAYOUT_DEVICE_HEIGHT / 2;
+        const nextH = getRailHeightForComponents(sortedRails[i + 1].id, project.components);
+        const nextTop = sortedRails[i + 1].y - nextH / 2;
         if (nextTop - rBot >= LAYOUT_DUCT_WIDTH_PX + 8) {
           const mid = Math.round((rBot + nextTop) / 2 - LAYOUT_DUCT_WIDTH_PX / 2);
           addY(mid);
@@ -722,8 +850,9 @@ function findBestAdaptiveDuctForOrientation(
     addY(h.y + LAYOUT_DUCT_WIDTH_PX + 8);
   }
   for (const r of sortedRails) {
-    addY(r.y - LAYOUT_DEVICE_HEIGHT / 2 - 6);
-    addY(r.y + LAYOUT_DEVICE_HEIGHT / 2 + 6);
+    const rH = getRailHeightForComponents(r.id, project.components);
+    addY(r.y - rH / 2 - 6);
+    addY(r.y + rH / 2 + 6);
   }
   for (let gy = minY; gy <= maxY - minLen; gy += 24) {
     addY(gy);
@@ -889,7 +1018,7 @@ export function checkPanelBoundaryOverflows(project: PartialProjectLayout): Boun
   const items: BoundaryOverflowItem[] = [];
 
   for (const rail of project.rails) {
-    if (!isRailWithinBounds(rail, bounds)) {
+    if (!isRailWithinBounds(rail, bounds, project.components)) {
       items.push({
         entityKind: 'rail',
         id: rail.id,
@@ -899,7 +1028,20 @@ export function checkPanelBoundaryOverflows(project: PartialProjectLayout): Boun
     }
   }
 
+  let doorIdx = 0;
   for (const comp of project.components) {
+    if (isPanelDoorMounted(comp)) {
+      const rect = getDoorMountedRect(comp, bounds, doorIdx++);
+      if (!isRectInsideBounds(rect, bounds)) {
+        items.push({
+          entityKind: 'component',
+          id: comp.id,
+          label: comp.name,
+          reason: `Pilot lamp «${comp.name}» overflows active panel enclosure bounds (${bounds.widthMm}×${bounds.heightMm}mm).`,
+        });
+      }
+      continue;
+    }
     const rail = project.rails.find((r) => r.id === comp.railId);
     if (!rail) continue;
     const rect = getComponentRect(comp, rail);
@@ -943,14 +1085,15 @@ export function isSlotFreeOnRail(
   railId: string,
   posMod: number,
   modules: number,
-  excludeComponentId?: string
+  excludeComponentId?: string,
+  heightPx = LAYOUT_DEVICE_HEIGHT
 ): boolean {
   const rail = project.rails.find((r) => r.id === railId);
   if (!rail) return false;
   if (posMod < -0.001 || posMod + modules > rail.modulesCapacity + 0.01) return false;
 
   const sameRail = project.components.filter(
-    (c) => c.railId === railId && c.id !== excludeComponentId
+    (c) => !isPanelDoorMounted(c) && c.railId === railId && c.id !== excludeComponentId
   );
   for (const other of sameRail) {
     if (
@@ -964,15 +1107,25 @@ export function isSlotFreeOnRail(
   const railX = rail.x ?? LAYOUT_RAIL_LEFT_X;
   const candidateRect: Rect = {
     x: railX + posMod * LAYOUT_MOD_WIDTH,
-    y: rail.y - LAYOUT_DEVICE_HEIGHT / 2,
+    y: rail.y - heightPx / 2,
     w: modules * LAYOUT_MOD_WIDTH,
-    h: LAYOUT_DEVICE_HEIGHT,
+    h: heightPx,
   };
 
   if (project.settings?.panelWidthMm && project.settings?.panelHeightMm) {
     const bounds = getActivePanelBounds(project);
     if (!isRectInsideBounds(candidateRect, bounds)) {
       return false;
+    }
+  }
+
+  // If taller than standard DIN height, check against other rails as well
+  if (heightPx > LAYOUT_DEVICE_HEIGHT) {
+    for (const otherRail of project.rails) {
+      if (otherRail.id === railId) continue;
+      if (rectsOverlap(candidateRect, getRailBoundsRect(otherRail, 4, project.components), 4)) {
+        return false;
+      }
     }
   }
 
@@ -996,7 +1149,8 @@ export function findNearestFreeSlotOnRail(
   railId: string,
   modules: number,
   preferredPos = 0,
-  excludeComponentId?: string
+  excludeComponentId?: string,
+  heightPx = LAYOUT_DEVICE_HEIGHT
 ): number | null {
   const rail = project.rails.find((r) => r.id === railId);
   if (!rail) return null;
@@ -1017,7 +1171,7 @@ export function findNearestFreeSlotOnRail(
   });
 
   for (const cand of candidates) {
-    if (isSlotFreeOnRail(project, railId, cand, modules, excludeComponentId)) {
+    if (isSlotFreeOnRail(project, railId, cand, modules, excludeComponentId, heightPx)) {
       return cand;
     }
   }
@@ -1029,14 +1183,16 @@ export function findFreeSlotAcrossRails(
   preferredRailId: string,
   modules: number,
   preferredPos = 0,
-  excludeComponentId?: string
+  excludeComponentId?: string,
+  heightPx = LAYOUT_DEVICE_HEIGHT
 ): { railId: string; posMod: number } | null {
   const firstTry = findNearestFreeSlotOnRail(
     project,
     preferredRailId,
     modules,
     preferredPos,
-    excludeComponentId
+    excludeComponentId,
+    heightPx
   );
   if (firstTry !== null) {
     return { railId: preferredRailId, posMod: firstTry };
@@ -1044,7 +1200,7 @@ export function findFreeSlotAcrossRails(
 
   for (const rail of project.rails) {
     if (rail.id === preferredRailId) continue;
-    const slot = findNearestFreeSlotOnRail(project, rail.id, modules, 0, excludeComponentId);
+    const slot = findNearestFreeSlotOnRail(project, rail.id, modules, 0, excludeComponentId, heightPx);
     if (slot !== null) {
       return { railId: rail.id, posMod: slot };
     }
@@ -1069,11 +1225,12 @@ export function isDuctPositionValid(
   // Never overlap DIN rail component rows or placed components
   for (const rail of project.rails) {
     const railX = rail.x ?? LAYOUT_RAIL_LEFT_X;
+    const railH = getRailHeightForComponents(rail.id, project.components);
     const railCore: Rect = {
       x: railX,
-      y: rail.y - LAYOUT_DEVICE_HEIGHT / 2,
+      y: rail.y - railH / 2,
       w: rail.modulesCapacity * LAYOUT_MOD_WIDTH,
-      h: LAYOUT_DEVICE_HEIGHT,
+      h: railH,
     };
     const pad = candidate.orientation === 'horizontal' ? 2 : -4;
     if (rectsOverlap(rect, railCore, pad)) {
@@ -1352,7 +1509,7 @@ export function isBusbarPositionValid(
 
   // Never overlap DIN rail zones or components
   for (const rail of project.rails) {
-    if (rectsOverlap(rect, getRailBoundsRect(rail, 6), 4)) {
+    if (rectsOverlap(rect, getRailBoundsRect(rail, 6, project.components), 4)) {
       return false;
     }
   }
@@ -1439,7 +1596,7 @@ export function resolveBusbarPosition(
 
   // Deterministic scan inside bottom/available area of active panel bounds
   const maxRailBottom = project.rails.reduce(
-    (max, r) => Math.max(max, r.y + LAYOUT_DEVICE_HEIGHT / 2 + 20),
+    (max, r) => Math.max(max, r.y + getRailHeightForComponents(r.id, project.components) / 2 + 20),
     bounds.y + 20
   );
   const preferredStartY = Math.min(maxY, maxRailBottom + 24);
@@ -1534,7 +1691,6 @@ export function getComponentFamilyGroup(type: PanelComponent['type']): string {
     case 'INDICATOR':
       return 'SWITCHING';
     case 'DC_PSU':
-    case 'LED_PSU':
     case 'CROSS_MODULE':
       return 'POWER_SUPPLY';
     case 'PLC_CPU':
@@ -1575,7 +1731,8 @@ export function findSmartSlotForComponent(
   modules: number,
   preferredRailId?: string,
   preferredPos?: number,
-  excludeComponentId?: string
+  excludeComponentId?: string,
+  heightPx = LAYOUT_DEVICE_HEIGHT
 ): { railId: string; posMod: number } | null {
   if (preferredRailId && typeof preferredPos === 'number') {
     const exact = findNearestFreeSlotOnRail(
@@ -1583,7 +1740,8 @@ export function findSmartSlotForComponent(
       preferredRailId,
       modules,
       preferredPos,
-      excludeComponentId
+      excludeComponentId,
+      heightPx
     );
     if (exact !== null) return { railId: preferredRailId, posMod: exact };
   }
@@ -1603,7 +1761,7 @@ export function findSmartSlotForComponent(
 
     for (let cand = 0; cand <= maxStart + 0.01; cand += 0.5) {
       const cleanCand = Number(cand.toFixed(2));
-      if (!isSlotFreeOnRail(project, rail.id, cleanCand, modules, excludeComponentId)) continue;
+      if (!isSlotFreeOnRail(project, rail.id, cleanCand, modules, excludeComponentId, heightPx)) continue;
 
       let score = 0;
       // Strongly prefer placing immediately adjacent to identical type or same component family
@@ -1680,7 +1838,7 @@ export function applySelectionGroupMove(
     for (const origR of snapshot.rails) {
       const rail = project.rails.find((r) => r.id === origR.id);
       if (!rail) continue;
-      const rect = getRailBoundsRect({ ...rail, x: origR.x, y: origR.y }, 6);
+      const rect = getRailBoundsRect({ ...rail, x: origR.x, y: origR.y }, 6, project.components);
       minDx = Math.max(minDx, bounds.x - rect.x);
       maxDx = Math.min(maxDx, bounds.right - (rect.x + rect.w));
       minDy = Math.max(minDy, bounds.y - rect.y);
@@ -1804,13 +1962,25 @@ export function applySelectionGroupMove(
     };
   }
 
-  // Component-only group move along DIN rails
+  // Component-only group move along DIN rails & free panel_door positions
   if (snapshot.components.length === 0) return project;
   const deltaMod = Math.round((dxPx / LAYOUT_MOD_WIDTH) * 2) / 2;
   const proposedComps = project.components.map((c) => {
     if (!selectedCompSet.has(c.id)) return c;
     const orig = snapshot.components.find((o) => o.id === c.id);
     if (!orig) return c;
+    if (isPanelDoorMounted(c)) {
+      const origDoor = getDoorMountedComponentPosition(orig, bounds);
+      const nextX = Math.max(
+        bounds.x + 4,
+        Math.min(bounds.right - DOOR_PILOT_SIZE_PX - 4, Math.round(origDoor.x + dxPx))
+      );
+      const nextY = Math.max(
+        bounds.y + 4,
+        Math.min(bounds.bottom - DOOR_PILOT_SIZE_PX - 4, Math.round(origDoor.y + dyPx))
+      );
+      return { ...c, mountType: 'panel_door' as const, mountX: nextX, mountY: nextY };
+    }
     const rail = project.rails.find((r) => r.id === orig.railId);
     if (!rail) return c;
     const maxPos = Math.max(0, rail.modulesCapacity - c.modules);
@@ -1829,13 +1999,22 @@ export function applySelectionGroupMove(
   };
   for (const mc of proposedComps) {
     if (!selectedCompSet.has(mc.id)) continue;
-    if (!isSlotFreeOnRail(checkPartial, mc.railId, mc.positionMod, mc.modules, mc.id)) {
+    if (isPanelDoorMounted(mc)) {
+      checkPartial.components = [...checkPartial.components, mc];
+      continue;
+    }
+    if (!isSlotFreeOnRail(checkPartial, mc.railId, mc.positionMod, mc.modules, mc.id, getComponentHeightPx(mc))) {
       return project;
     }
     checkPartial.components = [...checkPartial.components, mc];
   }
 
-  const changed = proposedComps.some((c, idx) => c.positionMod !== project.components[idx].positionMod);
+  const changed = proposedComps.some(
+    (c, idx) =>
+      c.positionMod !== project.components[idx].positionMod ||
+      c.mountX !== project.components[idx].mountX ||
+      c.mountY !== project.components[idx].mountY
+  );
   return changed ? { ...project, components: proposedComps } : project;
 }
 
@@ -1858,10 +2037,11 @@ export function resolveAllOverlaps(project: PanelProject): PanelProject {
 
   // 1. Keep rails spaced cleanly and clamped within active panel area
   const sortedRails = [...next.rails].sort((a, b) => a.y - b.y);
-  const minCenterY = bounds.y + LAYOUT_DEVICE_HEIGHT / 2 + 8;
-  const maxCenterY = Math.max(minCenterY, bounds.bottom - LAYOUT_DEVICE_HEIGHT / 2 - 8);
   for (let i = 0; i < sortedRails.length; i++) {
     const rail = sortedRails[i];
+    const railH = getRailHeightForComponents(rail.id, next.components);
+    const minCenterY = bounds.y + railH / 2 + 8;
+    const maxCenterY = Math.max(minCenterY, bounds.bottom - railH / 2 - 8);
     const minRailX = bounds.x + 15;
     const rawRailX = rail.x ?? LAYOUT_RAIL_LEFT_X;
     const clampedRailX = Math.max(minRailX, Math.min(bounds.right - 15 - LAYOUT_MOD_WIDTH * 2, rawRailX));
@@ -1871,10 +2051,20 @@ export function resolveAllOverlaps(project: PanelProject): PanelProject {
     if (rail.y < minCenterY) rail.y = minCenterY;
     for (let j = 0; j < i; j++) {
       const prev = sortedRails[j];
-      const rA = getRailBoundsRect(rail, 6);
-      const rB = getRailBoundsRect(prev, 6);
+      const prevH = getRailHeightForComponents(prev.id, next.components);
+      const rA = getRailBoundsRect(rail, 6, next.components);
+      const rB = getRailBoundsRect(prev, 6, next.components);
       const overlapsHoriz = rA.x < rB.x + rB.w + 4 && rA.x + rA.w + 4 > rB.x;
-      const minCenterGap = LAYOUT_DEVICE_HEIGHT + 16;
+      const hasInterRailDuct = (next.ducts || []).some(
+        (d) =>
+          d.orientation === 'horizontal' &&
+          d.y + LAYOUT_DUCT_WIDTH_PX > prev.y &&
+          d.y < rail.y &&
+          d.x < Math.max(rA.x + rA.w, rB.x + rB.w) &&
+          d.x + d.lengthPx > Math.min(rA.x, rB.x)
+      );
+      const clearance = hasInterRailDuct ? LAYOUT_DUCT_WIDTH_PX + 12 : 24;
+      const minCenterGap = railH / 2 + prevH / 2 + clearance;
       if (overlapsHoriz && rail.y - prev.y < minCenterGap) {
         rail.y = Math.min(maxCenterY, prev.y + minCenterGap);
       }
@@ -1888,24 +2078,39 @@ export function resolveAllOverlaps(project: PanelProject): PanelProject {
   }
   next.rails = sortedRails;
 
-  // 2. Resolve component overlaps per rail within active bounds
+  // 2. Resolve component overlaps per rail within active bounds (skip panel_door lamps from rail packing)
   const placedIds = new Set<string>();
   const resolvedComponents: PanelComponent[] = [];
+  let doorIdx = 0;
   for (const comp of next.components) {
+    if (isPanelDoorMounted(comp)) {
+      const doorPos = getDoorMountedComponentPosition(comp, bounds, doorIdx++);
+      if (!placedIds.has(comp.id)) {
+        placedIds.add(comp.id);
+        resolvedComponents.push({
+          ...comp,
+          mountType: 'panel_door',
+          mountX: doorPos.x,
+          mountY: doorPos.y,
+        });
+      }
+      continue;
+    }
     const partialProject: PartialProjectLayout = {
       settings: next.settings,
       rails: next.rails,
-      components: resolvedComponents,
+      components: resolvedComponents.filter((c) => !isPanelDoorMounted(c)),
       ducts: [],
       busbars: [],
     };
     let targetRail = next.rails.find((r) => r.id === comp.railId) || next.rails[0];
     if (!targetRail) continue;
 
-    let slot = findNearestFreeSlotOnRail(partialProject, targetRail.id, comp.modules, comp.positionMod);
+    const compH = getComponentHeightPx(comp);
+    let slot = findNearestFreeSlotOnRail(partialProject, targetRail.id, comp.modules, comp.positionMod, undefined, compH);
     if (slot === null) {
       for (const candidateRail of next.rails) {
-        const s = findNearestFreeSlotOnRail(partialProject, candidateRail.id, comp.modules, 0);
+        const s = findNearestFreeSlotOnRail(partialProject, candidateRail.id, comp.modules, 0, undefined, compH);
         if (s !== null) {
           targetRail = candidateRail;
           slot = s;
@@ -1929,21 +2134,22 @@ export function resolveAllOverlaps(project: PanelProject): PanelProject {
   }
   next.components = resolvedComponents;
 
-  // 3. Resolve overlapping ducts strictly inside active bounds
+  // 3. Resolve overlapping ducts strictly inside active bounds (drop unplaceable ducts rather than leaving collisions behind tall devices)
   const resolvedDucts: CableDuct[] = [];
   for (const duct of next.ducts || []) {
     const clamped = clampDuctToBounds(duct, bounds);
-    const pos = resolveDuctPosition(
-      {
-        settings: next.settings,
-        rails: next.rails,
-        components: next.components,
-        ducts: resolvedDucts,
-        busbars: [],
-      },
-      clamped
-    );
-    resolvedDucts.push({ ...clamped, x: pos.x, y: pos.y });
+    const partialForDuct: PartialProjectLayout = {
+      settings: next.settings,
+      rails: next.rails,
+      components: next.components,
+      ducts: resolvedDucts,
+      busbars: [],
+    };
+    const pos = resolveDuctPosition(partialForDuct, clamped);
+    const placedDuct = { ...clamped, x: pos.x, y: pos.y };
+    if (isDuctPositionValid(partialForDuct, placedDuct)) {
+      resolvedDucts.push(placedDuct);
+    }
   }
   next.ducts = resolvedDucts;
 

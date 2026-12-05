@@ -1,23 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Columns3, Flag, Maximize2, Minus, Plus, Zap } from 'lucide-react';
+import { Columns3, Flag, Maximize2, Minus, Plus, Route, Wrench, Zap } from 'lucide-react';
 import {
+  DOOR_PILOT_SIZE_PX,
   findNearestFreeSlotOnRail,
   getActivePanelBounds,
   getBusbarRect,
+  getCatalogItemHeightPx,
+  getComponentHeightPx,
   getComponentRect,
+  getDoorMountedComponentPosition,
+  getDoorMountedRect,
   getDuctRect,
+  getRailHeightForComponents,
+  isPanelDoorMounted,
   rectsOverlap,
   type ActivePanelBounds,
   type CanvasSelection,
   type SelectionDragSnapshot,
 } from '../engine/antiOverlap.ts';
 import { getTerminalLocalCoords, getTerminalsForComponent } from '../engine/electricalSolver.ts';
+import {
+  clampCablePosition,
+  FIELD_CABLE_SPECS,
+  getCableCoreTerminals,
+  getCableGlandWidthPx,
+  getCableTerminalCoords,
+} from '../engine/cables.ts';
 import { getBusbarKindSpec } from '../engine/smartWiring.ts';
+import { isIssueAutoFixable } from '../engine/panelAutoFix.ts';
 import type {
   BusbarBlock,
   CableDuct,
   CatalogItem,
   DinRail,
+  PanelCable,
   PanelProject,
   SimulationResult,
   TerminalDef,
@@ -39,16 +55,20 @@ interface PanelCanvasProps {
   selectedBusbarId: string | null;
   selectedDuctId: string | null;
   selectedRailId: string | null;
+  selectedCableId: string | null;
   multiSelection: CanvasSelection;
   showIkOverlay: boolean;
   showCoOverlay: boolean;
   diagnosticsOpen: boolean;
   onToggleDiagnostics: () => void;
+  onAutoRoute: () => void;
+  onAutoFix: (issueId?: string) => void;
   onSelectComponent: (id: string | null) => void;
   onSelectWire: (id: string | null) => void;
   onSelectBusbar: (id: string | null) => void;
   onSelectDuct: (id: string | null) => void;
   onSelectRail: (id: string | null) => void;
+  onSelectCable: (id: string | null) => void;
   onSetMultiSelection: (next: CanvasSelection) => void;
   onMoveSelectionGroup: (
     selection: CanvasSelection,
@@ -57,12 +77,13 @@ interface PanelCanvasProps {
     dyPx: number
   ) => void;
   onPlaceCatalogItem: (item: CatalogItem, railId: string, posMod: number, pt?: { x: number; y: number }) => void;
-  onMoveComponent: (id: string, railId: string, posMod: number) => void;
+  onMoveComponent: (id: string, railId: string, posMod: number, doorPos?: { mountX: number; mountY: number }) => void;
   onMoveBusbar: (id: string, x: number, y: number) => void;
   onMoveDuct: (id: string, x: number, y: number) => void;
   onResizeDuct: (id: string, x: number, y: number, lengthPx: number, edge: 'start' | 'end') => void;
   onMoveRail: (id: string, x: number, y: number) => void;
   onResizeRail: (id: string, modulesCapacity: number) => void;
+  onMoveCable: (id: string, x: number, entrySide?: 'top' | 'bottom') => void;
   onToggleBreaker: (id: string) => void;
   onTestRcd: (id: string) => void;
   onCreateWire: (wire: Omit<WireConnection, 'id'>) => void;
@@ -104,14 +125,26 @@ function getTerminalCoords(
 ): EndpointCoord | null {
   const comp = project.components.find((c) => c.id === entityId);
   if (comp) {
-    const rail = project.rails.find((r) => r.id === comp.railId);
-    if (!rail) return null;
     const terms = getTerminalsForComponent(comp);
     const term = terms.find((t) => t.id === terminalId);
     if (!term) return null;
-    const devTopY = rail.y - DEVICE_HEIGHT / 2;
+    const compH = getComponentHeightPx(comp);
+    const { cx, cy } = getTerminalLocalCoords(term, terms, compH, MOD_WIDTH);
+    if (isPanelDoorMounted(comp)) {
+      const bounds = getActivePanelBounds(project);
+      const pos = getDoorMountedComponentPosition(comp, bounds);
+      return {
+        x: pos.x + cx,
+        y: pos.y + cy,
+        side: term.side,
+        exitDir: term.side === 'top' ? 'up' : 'down',
+        tier: term.tier,
+      };
+    }
+    const rail = project.rails.find((r) => r.id === comp.railId);
+    if (!rail) return null;
+    const devTopY = rail.y - compH / 2;
     const railX = rail.x ?? RAIL_LEFT_X;
-    const { cx, cy } = getTerminalLocalCoords(term, terms, DEVICE_HEIGHT, MOD_WIDTH);
     return {
       x: railX + comp.positionMod * MOD_WIDTH + cx,
       y: devTopY + cy,
@@ -157,6 +190,10 @@ function getTerminalCoords(
       exitDir: isAbovePanel ? 'down' : 'up',
     };
   }
+  const cable = (project.cables || []).find((c) => c.id === entityId);
+  if (cable) {
+    return getCableTerminalCoords(project, cable, terminalId);
+  }
   return null;
 }
 
@@ -166,9 +203,52 @@ function snapToDuctSlotX(x: number, duct: CableDuct): number {
   return Math.max(duct.x + 14, Math.min(duct.x + duct.lengthPx - 14, snapped));
 }
 
+type BoxRect = { x: number; y: number; w: number; h: number };
+
+function segmentHitsComponentRects(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  rects: BoxRect[]
+): boolean {
+  if (rects.length === 0) return false;
+  const minX = Math.min(ax, bx);
+  const maxX = Math.max(ax, bx);
+  const minY = Math.min(ay, by);
+  const maxY = Math.max(ay, by);
+  const isHorizontal = Math.abs(ay - by) < 0.6;
+  const isVertical = Math.abs(ax - bx) < 0.6;
+
+  for (const r of rects) {
+    const innerLeft = r.x + 3;
+    const innerRight = r.x + r.w - 3;
+    if (innerRight <= innerLeft) continue;
+
+    if (isHorizontal) {
+      if (ay > r.y + 3 && ay < r.y + r.h - 3 && maxX > innerLeft && minX < innerRight) {
+        return true;
+      }
+    } else if (isVertical) {
+      // Allow wire entry into top/bottom terminal screw pockets, forbid crossing middle faceplate/body
+      const bodyTop = r.y + 26;
+      const bodyBot = r.y + r.h - 26;
+      if (ax > innerLeft && ax < innerRight && maxY > bodyTop && minY < bodyBot) {
+        return true;
+      }
+    } else {
+      if (maxX > innerLeft && minX < innerRight && maxY > r.y + 6 && minY < r.y + r.h - 6) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function findDirectionalHorizontalDuct(
   pt: { x: number; y: number; exitDir: 'up' | 'down' | 'left' | 'right' },
-  ducts: CableDuct[]
+  ducts: CableDuct[],
+  componentRects: BoxRect[] = []
 ): CableDuct | null {
   if (pt.exitDir !== 'up' && pt.exitDir !== 'down') return null;
   const hDucts = ducts.filter(
@@ -179,10 +259,12 @@ function findDirectionalHorizontalDuct(
   );
   if (hDucts.length === 0) return null;
 
-  // Strictly match the side the terminal faces so wires NEVER cross component bodies
+  // Strictly match the side the terminal faces AND verify the vertical drop never crosses any component body
   const directional = hDucts.filter((d) => {
     const midY = d.y + DUCT_WIDTH_PX / 2;
-    return pt.exitDir === 'up' ? midY <= pt.y + 8 : midY >= pt.y - 8;
+    const correctSide = pt.exitDir === 'up' ? midY <= pt.y + 8 : midY >= pt.y - 8;
+    if (!correctSide) return false;
+    return !segmentHitsComponentRects(pt.x, pt.y, pt.x, midY, componentRects);
   });
 
   if (directional.length === 0) return null;
@@ -191,6 +273,32 @@ function findDirectionalHorizontalDuct(
     const currDist = Math.abs(curr.y + DUCT_WIDTH_PX / 2 - pt.y);
     return currDist < bestDist ? curr : best;
   });
+}
+
+function findClearHorizontalLaneY(
+  pt: { x: number; y: number; exitDir: 'up' | 'down' | 'left' | 'right'; tier?: 0 | 1 },
+  targetX: number,
+  wireIndex: number,
+  componentRects: BoxRect[],
+  bounds?: ActivePanelBounds
+): number {
+  const dir = pt.exitDir;
+  if (dir === 'left' || dir === 'right') return pt.y;
+  const minY = bounds ? bounds.y + 8 : 16;
+  const maxY = bounds ? bounds.bottom - 8 : 1200;
+  const baseOffset = (pt.tier === 1 ? 26 : 14) + (wireIndex % 4) * 3.5;
+  const sign = dir === 'up' ? -1 : 1;
+
+  for (let extra = 0; extra <= 48; extra += 6) {
+    const candY = Math.max(minY, Math.min(maxY, pt.y + sign * (baseOffset + extra)));
+    if (
+      !segmentHitsComponentRects(pt.x, pt.y, pt.x, candY, componentRects) &&
+      !segmentHitsComponentRects(pt.x, candY, targetX, candY, componentRects)
+    ) {
+      return candY;
+    }
+  }
+  return Math.max(minY, Math.min(maxY, pt.y + sign * baseOffset));
 }
 
 function findNearestVerticalDuct(x1: number, x2: number, ducts: CableDuct[]): CableDuct | null {
@@ -224,15 +332,16 @@ function buildRoundedOrthogonalPath(
   p2: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right'; tier?: 0 | 1 },
   wireIndex: number,
   ducts: CableDuct[] = [],
-  bounds?: ActivePanelBounds
+  bounds?: ActivePanelBounds,
+  componentRects: BoxRect[] = []
 ): string {
   const r = 7;
   const dir1 = p1.exitDir ?? (p1.side === 'bottom' ? 'down' : 'up');
   const dir2 = p2.exitDir ?? (p2.side === 'bottom' ? 'down' : 'up');
   const rawPoints: Array<{ x: number; y: number }> = [{ x: p1.x, y: p1.y }];
 
-  const d1 = findDirectionalHorizontalDuct({ x: p1.x, y: p1.y, exitDir: dir1 }, ducts);
-  const d2 = findDirectionalHorizontalDuct({ x: p2.x, y: p2.y, exitDir: dir2 }, ducts);
+  const d1 = findDirectionalHorizontalDuct({ x: p1.x, y: p1.y, exitDir: dir1 }, ducts, componentRects);
+  const d2 = findDirectionalHorizontalDuct({ x: p2.x, y: p2.y, exitDir: dir2 }, ducts, componentRects);
 
   const vDuct =
     dir1 === 'left' || dir1 === 'right'
@@ -243,63 +352,97 @@ function buildRoundedOrthogonalPath(
   const rawLaneX = vDuct
     ? vDuct.x + 9 + (wireIndex % 6) * 4.5
     : Math.min(p1.x, p2.x) - 34 - (wireIndex % 4) * 5;
-  const laneX = bounds
+  let laneX = bounds
     ? Math.max(bounds.x + 8, Math.min(bounds.right - 8, rawLaneX))
     : rawLaneX;
 
-  const rawLaneY1 = d1
-    ? d1.y + 9 + (wireIndex % 6) * 4.5
-    : dir1 === 'left' || dir1 === 'right'
-    ? p1.y
-    : p1.y + (dir1 === 'up' ? -(p1.tier === 1 ? 36 : 24) - (wireIndex % 4) * 4 : (p1.tier === 1 ? 36 : 24) + (wireIndex % 4) * 4);
-  const laneY1 = bounds
-    ? Math.max(bounds.y + 8, Math.min(bounds.bottom - 8, rawLaneY1))
-    : rawLaneY1;
+  const laneY1 = d1
+    ? Math.max(bounds ? bounds.y + 8 : 16, Math.min(bounds ? bounds.bottom - 8 : 1200, d1.y + 9 + (wireIndex % 6) * 4.5))
+    : findClearHorizontalLaneY({ x: p1.x, y: p1.y, exitDir: dir1, tier: p1.tier }, laneX, wireIndex, componentRects, bounds);
 
-  const rawLaneY2 = d2
-    ? d2.y + 9 + ((wireIndex + 2) % 6) * 4.5
-    : dir2 === 'left' || dir2 === 'right'
-    ? p2.y
-    : p2.y + (dir2 === 'up' ? -(p2.tier === 1 ? 36 : 24) - ((wireIndex + 1) % 4) * 4 : (p2.tier === 1 ? 36 : 24) + ((wireIndex + 1) % 4) * 4);
-  const laneY2 = bounds
-    ? Math.max(bounds.y + 8, Math.min(bounds.bottom - 8, rawLaneY2))
-    : rawLaneY2;
+  const laneY2 = d2
+    ? Math.max(bounds ? bounds.y + 8 : 16, Math.min(bounds ? bounds.bottom - 8 : 1200, d2.y + 9 + ((wireIndex + 2) % 6) * 4.5))
+    : findClearHorizontalLaneY({ x: p2.x, y: p2.y, exitDir: dir2, tier: p2.tier }, laneX, wireIndex + 1, componentRects, bounds);
 
-  if (d1 && d2 && d1.id === d2.id) {
+  // Ensure vertical riser laneX never crosses component bodies when fallback column is used
+  if (segmentHitsComponentRects(laneX, laneY1, laneX, laneY2, componentRects)) {
+    const safeLeft = bounds ? bounds.x + 10 : 20;
+    const safeRight = bounds ? bounds.right - 10 : laneX + 80;
+    if (!segmentHitsComponentRects(safeLeft, laneY1, safeLeft, laneY2, componentRects)) {
+      laneX = safeLeft;
+    } else if (!segmentHitsComponentRects(safeRight, laneY1, safeRight, laneY2, componentRects)) {
+      laneX = safeRight;
+    }
+  }
+
+  // Direct unobstructed connection when two facing terminals sit across the same gap/gland zone (e.g. Bottom Cable IN -> Main MCB 3P bottom)
+  const midDirectY = Math.round((p1.y + p2.y) / 2 + ((wireIndex % 3) - 1) * 4);
+  const facesAcrossUnobstructedGap =
+    ((dir1 === 'up' && dir2 === 'down' && p1.y >= p2.y) ||
+      (dir1 === 'down' && dir2 === 'up' && p1.y <= p2.y)) &&
+    Math.abs(p1.y - p2.y) <= 130 &&
+    Math.abs(p1.x - p2.x) <= 170 &&
+    !segmentHitsComponentRects(p1.x, p1.y, p1.x, midDirectY, componentRects) &&
+    !segmentHitsComponentRects(p1.x, midDirectY, p2.x, midDirectY, componentRects) &&
+    !segmentHitsComponentRects(p2.x, midDirectY, p2.x, p2.y, componentRects);
+
+  if (facesAcrossUnobstructedGap) {
+    if (Math.abs(p1.x - p2.x) <= 1.5) {
+      rawPoints.push({ x: p2.x, y: p2.y });
+    } else {
+      rawPoints.push({ x: p1.x, y: midDirectY });
+      rawPoints.push({ x: p2.x, y: midDirectY });
+      rawPoints.push({ x: p2.x, y: p2.y });
+    }
+  } else if (d1 && d2 && d1.id === d2.id) {
     // Both terminals feed into the SAME 3.5cm horizontal duct
     const slotX1 = snapToDuctSlotX(p1.x, d1);
     const slotX2 = snapToDuctSlotX(p2.x, d2);
-    const clear1 = p1.tier === 1 ? 26 : 14;
-    const clear2 = p2.tier === 1 ? 26 : 14;
+    const clear1 = p1.tier === 1 ? 28 : 18;
+    const clear2 = p2.tier === 1 ? 28 : 18;
     const step1Y = p1.y + (dir1 === 'up' ? -clear1 : clear1);
     const step2Y = p2.y + (dir2 === 'up' ? -clear2 : clear2);
 
-    if (Math.abs(slotX1 - p1.x) > 1) {
+    if (Math.abs(slotX1 - p1.x) > 1 && !segmentHitsComponentRects(p1.x, step1Y, slotX1, step1Y, componentRects)) {
       rawPoints.push({ x: p1.x, y: step1Y });
       rawPoints.push({ x: slotX1, y: step1Y });
+      rawPoints.push({ x: slotX1, y: laneY1 });
+    } else {
+      rawPoints.push({ x: p1.x, y: laneY1 });
     }
-    rawPoints.push({ x: slotX1, y: laneY1 });
-    rawPoints.push({ x: slotX2, y: laneY1 });
-    if (Math.abs(slotX2 - p2.x) > 1) {
+    if (Math.abs(slotX2 - p2.x) > 1 && !segmentHitsComponentRects(slotX2, step2Y, p2.x, step2Y, componentRects)) {
+      rawPoints.push({ x: slotX2, y: laneY1 });
       rawPoints.push({ x: slotX2, y: step2Y });
       rawPoints.push({ x: p2.x, y: step2Y });
+    } else {
+      rawPoints.push({ x: p2.x, y: laneY1 });
     }
     rawPoints.push({ x: p2.x, y: p2.y });
-  } else if (!d1 && !d2 && dir1 === dir2 && (dir1 === 'up' || dir1 === 'down') && Math.abs(p1.y - p2.y) < 12) {
-    // Both terminals sit on the same outer rail side with no outer horizontal duct
+  } else if (
+    !d1 &&
+    !d2 &&
+    dir1 === dir2 &&
+    (dir1 === 'up' || dir1 === 'down') &&
+    Math.abs(p1.y - p2.y) < 16 &&
+    !segmentHitsComponentRects(p1.x, laneY1, p2.x, laneY1, componentRects)
+  ) {
+    // Both terminals sit on the same unobstructed outer side
     rawPoints.push({ x: p1.x, y: laneY1 });
     rawPoints.push({ x: p2.x, y: laneY1 });
     rawPoints.push({ x: p2.x, y: p2.y });
   } else if (ducts.length > 0) {
-    // Route via horizontal ducts and vertical riser duct (never crossing component bodies)
+    // Route via unobstructed horizontal ducts/corridors and vertical riser duct (never crossing component bodies)
     if (d1) {
       const slotX1 = snapToDuctSlotX(p1.x, d1);
-      const step1Y = p1.y + (dir1 === 'up' ? -14 : 14);
-      if (Math.abs(slotX1 - p1.x) > 1) {
+      const clear1 = p1.tier === 1 ? 28 : 18;
+      const step1Y = p1.y + (dir1 === 'up' ? -clear1 : clear1);
+      if (Math.abs(slotX1 - p1.x) > 1 && !segmentHitsComponentRects(p1.x, step1Y, slotX1, step1Y, componentRects)) {
         rawPoints.push({ x: p1.x, y: step1Y });
         rawPoints.push({ x: slotX1, y: step1Y });
+        rawPoints.push({ x: slotX1, y: laneY1 });
+      } else {
+        rawPoints.push({ x: p1.x, y: laneY1 });
       }
-      rawPoints.push({ x: slotX1, y: laneY1 });
       rawPoints.push({ x: laneX, y: laneY1 });
     } else if (dir1 === 'left' || dir1 === 'right') {
       rawPoints.push({ x: laneX, y: p1.y });
@@ -310,12 +453,15 @@ function buildRoundedOrthogonalPath(
 
     if (d2) {
       const slotX2 = snapToDuctSlotX(p2.x, d2);
-      const step2Y = p2.y + (dir2 === 'up' ? -14 : 14);
+      const clear2 = p2.tier === 1 ? 28 : 18;
+      const step2Y = p2.y + (dir2 === 'up' ? -clear2 : clear2);
       rawPoints.push({ x: laneX, y: laneY2 });
-      rawPoints.push({ x: slotX2, y: laneY2 });
-      if (Math.abs(slotX2 - p2.x) > 1) {
+      if (Math.abs(slotX2 - p2.x) > 1 && !segmentHitsComponentRects(slotX2, step2Y, p2.x, step2Y, componentRects)) {
+        rawPoints.push({ x: slotX2, y: laneY2 });
         rawPoints.push({ x: slotX2, y: step2Y });
         rawPoints.push({ x: p2.x, y: step2Y });
+      } else {
+        rawPoints.push({ x: p2.x, y: laneY2 });
       }
       rawPoints.push({ x: p2.x, y: p2.y });
     } else if (dir2 === 'left' || dir2 === 'right') {
@@ -328,7 +474,7 @@ function buildRoundedOrthogonalPath(
     }
   } else {
     // Fallback when no ducts exist: exit outward away from component bodies
-    if (Math.abs(laneY1 - laneY2) < 4) {
+    if (Math.abs(laneY1 - laneY2) < 4 && !segmentHitsComponentRects(p1.x, laneY1, p2.x, laneY1, componentRects)) {
       rawPoints.push({ x: p1.x, y: laneY1 });
       rawPoints.push({ x: p2.x, y: laneY1 });
     } else {
@@ -390,16 +536,20 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   selectedBusbarId,
   selectedDuctId,
   selectedRailId,
+  selectedCableId,
   multiSelection,
   showIkOverlay,
   showCoOverlay,
   diagnosticsOpen,
   onToggleDiagnostics,
+  onAutoRoute,
+  onAutoFix,
   onSelectComponent,
   onSelectWire,
   onSelectBusbar,
   onSelectDuct,
   onSelectRail,
+  onSelectCable,
   onSetMultiSelection,
   onMoveSelectionGroup,
   onPlaceCatalogItem,
@@ -409,6 +559,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   onResizeDuct,
   onMoveRail,
   onResizeRail,
+  onMoveCable,
   onToggleBreaker,
   onTestRcd,
   onCreateWire,
@@ -436,6 +587,9 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     startClientY: number;
     origPosMod: number;
     origRailId: string;
+    isDoor?: boolean;
+    origMountX?: number;
+    origMountY?: number;
   } | null>(null);
 
   const [draggingBusbar, setDraggingBusbar] = useState<{
@@ -478,6 +632,12 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     origModules: number;
   } | null>(null);
 
+  const [draggingCable, setDraggingCable] = useState<{
+    id: string;
+    startClientX: number;
+    origX: number;
+  } | null>(null);
+
   const [marquee, setMarquee] = useState<{
     startX: number;
     startY: number;
@@ -499,10 +659,22 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     role: string;
     x: number;
     y: number;
+    side?: 'top' | 'bottom';
+    exitDir?: 'up' | 'down' | 'left' | 'right';
+    tier?: 0 | 1;
   } | null>(null);
+  const wireStartRef = useRef(wireStart);
+  wireStartRef.current = wireStart;
+  const suppressContextMenuUntilRef = useRef(0);
   const [hoveredTerminalKey, setHoveredTerminalKey] = useState<string | null>(null);
   const [cursorSvgPos, setCursorSvgPos] = useState<{ x: number; y: number } | null>(null);
   const [hoverSlot, setHoverSlot] = useState<{ railId: string; posMod: number; valid: boolean } | null>(null);
+
+  const cancelWireDraft = useCallback(() => {
+    setWireStart(null);
+    setCursorSvgPos(null);
+    setHoveredTerminalKey(null);
+  }, []);
 
   const multiCompSet = useMemo(() => new Set(multiSelection.components), [multiSelection.components]);
   const multiRailSet = useMemo(() => new Set(multiSelection.rails), [multiSelection.rails]);
@@ -583,6 +755,36 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   }, [ducts]);
 
   const panelBounds = useMemo(() => getActivePanelBounds(project), [project]);
+  const componentRects = useMemo(() => {
+    const railMap = new Map(project.rails.map((r) => [r.id, r]));
+    return project.components
+      .filter((c) => !isPanelDoorMounted(c))
+      .map((c) => {
+        const rail = railMap.get(c.railId);
+        return rail ? getComponentRect(c, rail) : null;
+      })
+      .filter((r): r is BoxRect => Boolean(r));
+  }, [project.components, project.rails]);
+  const cableStaggerMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const side of ['top', 'bottom'] as const) {
+      const list = (project.cables || [])
+        .filter((c) => c.entrySide === side)
+        .sort((a, b) => a.x - b.x);
+      let prevX = -Infinity;
+      let tier = 0;
+      for (const c of list) {
+        if (c.x - prevX < 145) {
+          tier = (tier + 1) % 2;
+        } else {
+          tier = 0;
+        }
+        map.set(c.id, tier);
+        prevX = c.x;
+      }
+    }
+    return map;
+  }, [project.cables]);
   const sheetWidth = panelBounds.widthPx;
   const sheetHeight = panelBounds.heightPx;
 
@@ -594,8 +796,8 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       return;
     }
     const rect = vp.getBoundingClientRect();
-    const availW = Math.max(200, rect.width - 36);
-    const availH = Math.max(200, rect.height - 36);
+    const availW = Math.max(200, rect.width - 48);
+    const availH = Math.max(200, rect.height - 96);
     const rawFit = Math.min(availW / sheetWidth, availH / sheetHeight, 1.15);
     const nextZoom = Number(Math.max(0.25, Math.min(2.5, rawFit)).toFixed(2));
     setZoom(nextZoom);
@@ -613,9 +815,18 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     return () => cancelAnimationFrame(id);
   }, [sheetWidth, sheetHeight, fitToView]);
 
-  // Spacebar hold for quick Hand/Pan navigation
+  // Clear wire draft when switching projects
+  useEffect(() => {
+    cancelWireDraft();
+  }, [project.id, cancelWireDraft]);
+
+  // Cancel active wire draft with Right-click or Escape, and Spacebar hold for quick Hand/Pan navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && wireStartRef.current) {
+        cancelWireDraft();
+        return;
+      }
       if (e.code !== 'Space') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -634,16 +845,45 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
     };
+    const onWindowPointerDownCapture = (e: PointerEvent) => {
+      if (e.button === 2 && wireStartRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressContextMenuUntilRef.current = Date.now() + 2500;
+        cancelWireDraft();
+      }
+    };
+    const onWindowPointerUpCapture = (e: PointerEvent) => {
+      if (e.button === 2 && suppressContextMenuUntilRef.current > Date.now()) {
+        window.setTimeout(() => {
+          suppressContextMenuUntilRef.current = 0;
+        }, 120);
+      }
+    };
+    const onWindowContextMenuCapture = (e: MouseEvent) => {
+      if (wireStartRef.current || Date.now() < suppressContextMenuUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressContextMenuUntilRef.current = 0;
+        if (wireStartRef.current) cancelWireDraft();
+      }
+    };
     const onBlur = () => setSpacePressed(false);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointerdown', onWindowPointerDownCapture, true);
+    window.addEventListener('pointerup', onWindowPointerUpCapture, true);
+    window.addEventListener('contextmenu', onWindowContextMenuCapture, true);
     window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointerdown', onWindowPointerDownCapture, true);
+      window.removeEventListener('pointerup', onWindowPointerUpCapture, true);
+      window.removeEventListener('contextmenu', onWindowContextMenuCapture, true);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+  }, [cancelWireDraft]);
 
   // Smooth cursor-anchored zoom + Shift/Trackpad pan
   useEffect(() => {
@@ -717,8 +957,9 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
         const rX = rail.x ?? RAIL_LEFT_X;
         const rW = rail.modulesCapacity * MOD_WIDTH;
         const rRight = rX + rW;
-        const rTop = rail.y - DEVICE_HEIGHT / 2;
-        const rBot = rail.y + DEVICE_HEIGHT / 2;
+        const rH = getRailHeightForComponents(rail.id, project.components);
+        const rTop = rail.y - rH / 2;
+        const rBot = rail.y + rH / 2;
 
         // 1. Nearest DIN rails (above, below, left, right) + edge alignment guides
         let nearestAbove: { rail: DinRail; gap: number; midX: number; bot: number } | null = null;
@@ -731,8 +972,9 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           const oX = other.x ?? RAIL_LEFT_X;
           const oW = other.modulesCapacity * MOD_WIDTH;
           const oRight = oX + oW;
-          const oTop = other.y - DEVICE_HEIGHT / 2;
-          const oBot = other.y + DEVICE_HEIGHT / 2;
+          const oH = getRailHeightForComponents(other.id, project.components);
+          const oTop = other.y - oH / 2;
+          const oBot = other.y + oH / 2;
 
           if (Math.abs(rX - oX) <= 2) {
             guides.push({
@@ -1067,8 +1309,9 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           const rX = rail.x ?? RAIL_LEFT_X;
           const rW = rail.modulesCapacity * MOD_WIDTH;
           const rRightEdge = rX + rW;
-          const rTop = rail.y - DEVICE_HEIGHT / 2;
-          const rBot = rail.y + DEVICE_HEIGHT / 2;
+          const rH = getRailHeightForComponents(rail.id, project.components);
+          const rTop = rail.y - rH / 2;
+          const rBot = rail.y + rH / 2;
 
           if (dIsH && rX < dRight && rRightEdge > duct.x) {
             const ox1 = Math.max(duct.x, rX);
@@ -1153,7 +1396,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     }
 
     return { rulers, guides };
-  }, [draggingRail, resizingRail, draggingDuct, resizingDuct, project.rails, ducts]);
+  }, [draggingRail, resizingRail, draggingDuct, resizingDuct, project.rails, project.components, ducts]);
 
   const captureSelectionSnapshot = useCallback(
     (sel: CanvasSelection): SelectionDragSnapshot => ({
@@ -1204,6 +1447,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       onSelectBusbar(null);
       onSelectDuct(null);
       onSelectRail(null);
+      onSelectCable(null);
     },
     [
       multiSelection,
@@ -1217,6 +1461,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       onSelectBusbar,
       onSelectDuct,
       onSelectRail,
+      onSelectCable,
     ]
   );
 
@@ -1234,6 +1479,12 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       const busIds = new Set<string>(m.additive ? m.base.busbars : []);
 
       for (const comp of project.components) {
+        if (isPanelDoorMounted(comp)) {
+          if (rectsOverlap(box, getDoorMountedRect(comp, panelBounds))) {
+            compIds.add(comp.id);
+          }
+          continue;
+        }
         const rail = project.rails.find((r) => r.id === comp.railId);
         if (!rail) continue;
         if (rectsOverlap(box, getComponentRect(comp, rail))) {
@@ -1309,6 +1560,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     setResizingDuct(null);
     setDraggingRail(null);
     setResizingRail(null);
+    setDraggingCable(null);
     setDraggingGroup(null);
     if (marquee) {
       setMarquee(null);
@@ -1321,17 +1573,27 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     }
     if (
       pendingPlaceCatalogItem?.type === 'WIRING_DUCT' ||
-      pendingPlaceCatalogItem?.type === 'BUSBAR'
+      pendingPlaceCatalogItem?.type === 'BUSBAR' ||
+      pendingPlaceCatalogItem?.type === 'CABLE_IN' ||
+      pendingPlaceCatalogItem?.type === 'CABLE_OUT' ||
+      pendingPlaceCatalogItem?.defaultMountType === 'panel_door'
     ) {
       const pt = clientToSvgCoords(e.clientX, e.clientY);
       onPlaceCatalogItem(pendingPlaceCatalogItem, project.rails[0]?.id || 'rail-1', 0, pt);
+      return;
+    }
+    if (wireStart && e.button === 2) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressContextMenuUntilRef.current = Date.now() + 2500;
+      cancelWireDraft();
       return;
     }
     const targetEl = e.target as Element | null;
     const isCanvasBg =
       e.target === svgRef.current || targetEl?.getAttribute('data-canvas-bg') === 'true';
     if (isCanvasBg && e.button === 0) {
-      if (wireStart) setWireStart(null);
+      if (wireStart) cancelWireDraft();
       if (activeTool === 'select' && !pendingPlaceCatalogItem) {
         const pt = clientToSvgCoords(e.clientX, e.clientY);
         const base: CanvasSelection = e.shiftKey
@@ -1349,6 +1611,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           onSelectBusbar(null);
           onSelectDuct(null);
           onSelectRail(null);
+          onSelectCable(null);
         }
         setMarquee({
           startX: pt.x,
@@ -1365,6 +1628,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
         onSelectBusbar(null);
         onSelectDuct(null);
         onSelectRail(null);
+        onSelectCable(null);
       }
     }
   };
@@ -1403,18 +1667,36 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     if (draggingComp && activeTool === 'select') {
       const dx = (e.clientX - draggingComp.startClientX) / zoom;
       const dy = (e.clientY - draggingComp.startClientY) / zoom;
-      const deltaMod = Math.round((dx / MOD_WIDTH) * 2) / 2;
       const comp = project.components.find((c) => c.id === draggingComp.id);
       if (comp) {
-        const origRail = project.rails.find((r) => r.id === draggingComp.origRailId);
-        const targetY = (origRail?.y ?? 186) + dy;
-        const nearestRail = project.rails.reduce((prev, curr) =>
-          Math.abs(curr.y - targetY) < Math.abs(prev.y - targetY) ? curr : prev
-        );
-        const maxPos = Math.max(0, nearestRail.modulesCapacity - comp.modules);
-        const nextMod = Math.max(0, Math.min(maxPos, draggingComp.origPosMod + deltaMod));
-        if (nextMod !== comp.positionMod || nearestRail.id !== comp.railId) {
-          onMoveComponent(comp.id, nearestRail.id, nextMod);
+        if (draggingComp.isDoor || isPanelDoorMounted(comp)) {
+          const nextX = Math.max(
+            panelBounds.x + 4,
+            Math.min(
+              panelBounds.right - DOOR_PILOT_SIZE_PX - 4,
+              Math.round((draggingComp.origMountX ?? comp.mountX ?? panelBounds.x + 20) + dx)
+            )
+          );
+          const nextY = Math.max(
+            panelBounds.y + 4,
+            Math.min(
+              panelBounds.bottom - DOOR_PILOT_SIZE_PX - 4,
+              Math.round((draggingComp.origMountY ?? comp.mountY ?? panelBounds.y + 12) + dy)
+            )
+          );
+          onMoveComponent(comp.id, comp.railId, comp.positionMod, { mountX: nextX, mountY: nextY });
+        } else {
+          const deltaMod = Math.round((dx / MOD_WIDTH) * 2) / 2;
+          const origRail = project.rails.find((r) => r.id === draggingComp.origRailId);
+          const targetY = (origRail?.y ?? 186) + dy;
+          const nearestRail = project.rails.reduce((prev, curr) =>
+            Math.abs(curr.y - targetY) < Math.abs(prev.y - targetY) ? curr : prev
+          );
+          const maxPos = Math.max(0, nearestRail.modulesCapacity - comp.modules);
+          const nextMod = Math.max(0, Math.min(maxPos, draggingComp.origPosMod + deltaMod));
+          if (nextMod !== comp.positionMod || nearestRail.id !== comp.railId) {
+            onMoveComponent(comp.id, nearestRail.id, nextMod);
+          }
         }
       }
     }
@@ -1496,10 +1778,18 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       }
     }
 
+    if (draggingCable && activeTool === 'select') {
+      const dx = (e.clientX - draggingCable.startClientX) / zoom;
+      onMoveCable(draggingCable.id, clampCablePosition(project, draggingCable.origX + dx));
+    }
+
     if (
       pendingPlaceCatalogItem &&
       pendingPlaceCatalogItem.type !== 'WIRING_DUCT' &&
-      pendingPlaceCatalogItem.type !== 'BUSBAR'
+      pendingPlaceCatalogItem.type !== 'BUSBAR' &&
+      pendingPlaceCatalogItem.type !== 'CABLE_IN' &&
+      pendingPlaceCatalogItem.type !== 'CABLE_OUT' &&
+      pendingPlaceCatalogItem.defaultMountType !== 'panel_door'
     ) {
       const nearestRail = project.rails.reduce((prev, curr) =>
         Math.abs(curr.y - pt.y) < Math.abs(prev.y - pt.y) ? curr : prev
@@ -1511,11 +1801,14 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           0,
           Math.min(nearestRail.modulesCapacity - pendingPlaceCatalogItem.defaultModules, rawMod)
         );
+        const itemH = getCatalogItemHeightPx(pendingPlaceCatalogItem);
         const freeSlot = findNearestFreeSlotOnRail(
           project,
           nearestRail.id,
           pendingPlaceCatalogItem.defaultModules,
-          clamped
+          clamped,
+          undefined,
+          itemH
         );
         setHoverSlot({
           railId: nearestRail.id,
@@ -1544,6 +1837,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     setResizingDuct(null);
     setDraggingRail(null);
     setResizingRail(null);
+    setDraggingCable(null);
     setDraggingGroup(null);
   };
 
@@ -1572,13 +1866,22 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     if (!coords) return;
 
     if (!wireStart) {
-      setWireStart({ entityId, terminalId, role, x: coords.x, y: coords.y });
+      setWireStart({
+        entityId,
+        terminalId,
+        role,
+        x: coords.x,
+        y: coords.y,
+        side: coords.side,
+        exitDir: coords.exitDir,
+        tier: coords.tier,
+      });
       setCursorSvgPos({ x: coords.x, y: coords.y });
       return;
     }
 
     if (wireStart.entityId === entityId && wireStart.terminalId === terminalId) {
-      setWireStart(null);
+      cancelWireDraft();
       return;
     }
 
@@ -1598,8 +1901,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           ? 1.5
           : 2.5,
     });
-    setWireStart(null);
-    setCursorSvgPos(null);
+    cancelWireDraft();
   };
 
   const handleRailDrop = (e: React.DragEvent, rail: DinRail) => {
@@ -1614,9 +1916,20 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       const rawMod = Math.floor(((pt.x - railX) / MOD_WIDTH) * 2) / 2;
       const clamped = Math.max(0, Math.min(rail.modulesCapacity - item.defaultModules, rawMod));
       const freeSlot =
-        item.type === 'WIRING_DUCT' || item.type === 'BUSBAR'
+        item.type === 'WIRING_DUCT' ||
+        item.type === 'BUSBAR' ||
+        item.type === 'CABLE_IN' ||
+        item.type === 'CABLE_OUT' ||
+        item.defaultMountType === 'panel_door'
           ? clamped
-          : findNearestFreeSlotOnRail(project, rail.id, item.defaultModules, clamped) ?? clamped;
+          : findNearestFreeSlotOnRail(
+              project,
+              rail.id,
+              item.defaultModules,
+              clamped,
+              undefined,
+              getCatalogItemHeightPx(item)
+            ) ?? clamped;
       onPlaceCatalogItem(item, rail.id, freeSlot, pt);
     } catch {
       // ignore invalid drag payload
@@ -1630,7 +1943,13 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     try {
       const item = JSON.parse(raw) as CatalogItem;
       const pt = clientToSvgCoords(e.clientX, e.clientY);
-      if (item.type === 'WIRING_DUCT' || item.type === 'BUSBAR') {
+      if (
+        item.type === 'WIRING_DUCT' ||
+        item.type === 'BUSBAR' ||
+        item.type === 'CABLE_IN' ||
+        item.type === 'CABLE_OUT' ||
+        item.defaultMountType === 'panel_door'
+      ) {
         onPlaceCatalogItem(item, project.rails[0]?.id || '', 0, pt);
         return;
       }
@@ -1642,7 +1961,14 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       const rawMod = Math.floor(((pt.x - railX) / MOD_WIDTH) * 2) / 2;
       const clamped = Math.max(0, Math.min(nearestRail.modulesCapacity - item.defaultModules, rawMod));
       const freeSlot =
-        findNearestFreeSlotOnRail(project, nearestRail.id, item.defaultModules, clamped) ?? clamped;
+        findNearestFreeSlotOnRail(
+          project,
+          nearestRail.id,
+          item.defaultModules,
+          clamped,
+          undefined,
+          getCatalogItemHeightPx(item)
+        ) ?? clamped;
       onPlaceCatalogItem(item, nearestRail.id, freeSlot, pt);
     } catch {
       // ignore invalid drag payload
@@ -1662,6 +1988,11 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     }
     return set;
   }, [showCoOverlay, selectedComponentId, project.components]);
+
+  const fixableIssuesCount = useMemo(
+    () => simulation.issues.filter((i) => isIssueAutoFixable(i.id)).length,
+    [simulation.issues]
+  );
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-[#E6EDF7] dark:bg-[#080C16] relative overflow-hidden transition-colors">
@@ -1707,16 +2038,51 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {wireStart && (
             <span className="text-xs text-indigo-700 bg-[#E6EDFF] border border-indigo-300 dark:text-blue-400 dark:bg-blue-950/60 dark:border-blue-500/30 px-2.5 py-0.5 rounded whitespace-nowrap">
-              Click destination terminal to finish wire (Esc to cancel)
+              Click destination terminal to finish wire (Right-click or Esc to cancel)
             </span>
           )}
           {pendingPlaceCatalogItem && (
             <span className="text-xs text-emerald-800 bg-[#E4F6EC] border border-emerald-300 dark:text-emerald-400 dark:bg-emerald-950/60 dark:border-emerald-500/30 px-2.5 py-0.5 rounded whitespace-nowrap">
-              {pendingPlaceCatalogItem.type === 'WIRING_DUCT' || pendingPlaceCatalogItem.type === 'BUSBAR'
+              {pendingPlaceCatalogItem.type === 'CABLE_IN' || pendingPlaceCatalogItem.type === 'CABLE_OUT'
+                ? `Click top or bottom enclosure wall to place ${pendingPlaceCatalogItem.name}`
+                : pendingPlaceCatalogItem.type === 'WIRING_DUCT' || pendingPlaceCatalogItem.type === 'BUSBAR'
                 ? `Click anywhere on panel backplate to place ${pendingPlaceCatalogItem.name}`
                 : `Click a DIN rail slot to place ${pendingPlaceCatalogItem.name}`}
             </span>
           )}
+          <button
+            type="button"
+            onClick={onAutoRoute}
+            disabled={project.components.length === 0}
+            className="px-2.5 py-1 rounded border text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap bg-[#EDF4FF] hover:bg-[#DFEAFE] border-indigo-300 text-indigo-700 disabled:opacity-40 disabled:pointer-events-none dark:bg-blue-950/60 dark:hover:bg-blue-900/70 dark:border-blue-500/40 dark:text-blue-300"
+            title="Auto-Route: tata ducting 3.5cm, busbar, kabel internal, & kabel masuk/keluar"
+          >
+            <Route className="w-3.5 h-3.5" />
+            <span>Auto-Route</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onAutoFix()}
+            disabled={fixableIssuesCount === 0}
+            className={`px-2.5 py-1 rounded border text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              fixableIssuesCount > 0
+                ? 'bg-[#FEF3DE] hover:bg-[#FDE6BD] border-amber-300 text-amber-800 dark:bg-amber-950/70 dark:hover:bg-amber-900/80 dark:border-amber-500/50 dark:text-amber-300'
+                : 'bg-white border-[#D4DFED] text-slate-400 opacity-55 cursor-not-allowed dark:bg-[#131C2E] dark:border-slate-800 dark:text-slate-500'
+            }`}
+            title={
+              fixableIssuesCount > 0
+                ? `Auto-Fix ${fixableIssuesCount} masalah (busbar kurang, kabel unwired, kapasitas, overflow)`
+                : 'Tidak ada masalah yang perlu di-Auto-Fix'
+            }
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Auto-Fix</span>
+            {fixableIssuesCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-900 dark:bg-amber-400/20 dark:text-amber-200 font-mono-tabular text-[10px]">
+                {fixableIssuesCount}
+              </span>
+            )}
+          </button>
           {ducts.length > 0 && (
             <button
               type="button"
@@ -1773,17 +2139,29 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       {/* Expandable Safety & Signal Validation Diagnostics Drawer */}
       {diagnosticsOpen && (
         <div className="bg-[#F5F8FD] dark:bg-[#0E1525] border-b border-[#D6E0EE] dark:border-slate-800 px-4 py-3 z-20 max-h-64 overflow-y-auto dark-scroll">
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center justify-between mb-2.5 gap-3">
             <span className="text-[11px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">
               Validation Diagnostics · {simulation.issues.length}
             </span>
-            <button
-              type="button"
-              onClick={onToggleDiagnostics}
-              className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
-            >
-              Collapse
-            </button>
+            <div className="flex items-center gap-2">
+              {fixableIssuesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAutoFix()}
+                  className="px-2.5 py-1 rounded bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 dark:bg-amber-950/80 dark:hover:bg-amber-900 dark:border-amber-500/50 dark:text-amber-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  <Wrench className="w-3 h-3" />
+                  <span>Auto-Fix All ({fixableIssuesCount})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onToggleDiagnostics}
+                className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+              >
+                Collapse
+              </button>
+            </div>
           </div>
           {simulation.issues.length === 0 ? (
             <div className="text-xs text-emerald-700 dark:text-emerald-400 py-2">
@@ -1791,40 +2169,59 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {simulation.issues.map((issue) => (
-                <button
-                  key={issue.id}
-                  type="button"
-                  onClick={() => {
-                    if (issue.componentId) onSelectComponent(issue.componentId);
-                  }}
-                  className="text-left p-2.5 rounded-md bg-white hover:bg-[#EDF2FA] dark:bg-[#131C2E]/80 dark:hover:bg-[#19243A] border border-[#D8E2F0] dark:border-slate-800/90 transition-colors flex flex-col justify-between gap-2"
-                >
-                  <div>
-                    <div className="flex items-start gap-2 mb-1.5">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-[2px] mt-1 shrink-0 ${
-                          issue.severity === 'critical'
-                            ? 'bg-rose-400 dark:bg-red-500'
-                            : issue.severity === 'warning'
-                            ? 'bg-amber-400 dark:bg-amber-500'
-                            : 'bg-indigo-400 dark:bg-blue-500'
-                        }`}
-                      />
-                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug">
-                        {issue.title}
-                      </span>
+              {simulation.issues.map((issue) => {
+                const canFix = isIssueAutoFixable(issue.id);
+                return (
+                  <div
+                    key={issue.id}
+                    onClick={() => {
+                      if (issue.componentId) onSelectComponent(issue.componentId);
+                    }}
+                    className={`text-left p-2.5 rounded-md bg-white hover:bg-[#EDF2FA] dark:bg-[#131C2E]/80 dark:hover:bg-[#19243A] border border-[#D8E2F0] dark:border-slate-800/90 transition-colors flex flex-col justify-between gap-2 ${
+                      issue.componentId ? 'cursor-pointer' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start gap-2 mb-1.5">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-[2px] mt-1 shrink-0 ${
+                            issue.severity === 'critical'
+                              ? 'bg-rose-400 dark:bg-red-500'
+                              : issue.severity === 'warning'
+                              ? 'bg-amber-400 dark:bg-amber-500'
+                              : 'bg-indigo-400 dark:bg-blue-500'
+                          }`}
+                        />
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+                          {issue.title}
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] text-slate-600 dark:text-slate-400 leading-relaxed pl-4.5">
+                        {issue.description}
+                      </p>
                     </div>
-                    <p className="text-[11.5px] text-slate-600 dark:text-slate-400 leading-relaxed pl-4.5">
-                      {issue.description}
-                    </p>
+                    <div className="flex items-center justify-between pl-4.5 text-[10px] text-slate-400 dark:text-slate-500 font-mono-tabular">
+                      <span>{issue.clause || issue.category}</span>
+                      <div className="flex items-center gap-2">
+                        {canFix && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAutoFix(issue.id);
+                            }}
+                            className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 dark:bg-amber-950/70 dark:hover:bg-amber-900 dark:border-amber-500/40 dark:text-amber-200 font-sans text-[10.5px] font-semibold flex items-center gap-1 transition-colors"
+                          >
+                            <Wrench className="w-2.5 h-2.5" />
+                            <span>Fix</span>
+                          </button>
+                        )}
+                        <Flag className="w-3 h-3 text-slate-400 dark:text-slate-600" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between pl-4.5 text-[10px] text-slate-400 dark:text-slate-500 font-mono-tabular">
-                    <span>{issue.clause || issue.category}</span>
-                    <Flag className="w-3 h-3 text-slate-400 dark:text-slate-600" />
-                  </div>
-                </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1862,7 +2259,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
           </div>
         )}
         <div
-          className="bg-[#FFFFFF] rounded-sm shadow-md dark:shadow-2xl border border-[#CBD6E6] dark:border-slate-300/60 overflow-hidden shrink-0"
+          className="bg-[#FFFFFF] rounded-sm shadow-md dark:shadow-2xl border border-[#CBD6E6] dark:border-slate-300/60 overflow-visible shrink-0"
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: 'center center',
@@ -1876,7 +2273,8 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
             viewBox={`0 0 ${sheetWidth} ${sheetHeight}`}
             width={sheetWidth}
             height={sheetHeight}
-            className={`block select-none ${
+            overflow="visible"
+            className={`block select-none overflow-visible ${
               activeTool === 'pan' || spacePressed
                 ? isPanning
                   ? 'cursor-grabbing'
@@ -2271,6 +2669,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                           onSelectWire(null);
                           onSelectBusbar(null);
                           onSelectRail(null);
+                          onSelectCable(null);
                         }}
                         onPointerDown={(e) => {
                           if (!canDragDuct || e.button !== 0 || e.shiftKey) return;
@@ -2289,6 +2688,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                           onSelectWire(null);
                           onSelectBusbar(null);
                           onSelectRail(null);
+                          onSelectCable(null);
                           setDraggingDuct({
                             id: duct.id,
                             startClientX: e.clientX,
@@ -2343,6 +2743,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                                 onSelectWire(null);
                                 onSelectBusbar(null);
                                 onSelectRail(null);
+                                onSelectCable(null);
                                 setResizingDuct({
                                   id: duct.id,
                                   edge,
@@ -2425,6 +2826,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               const railX = rail.x ?? RAIL_LEFT_X;
               const railWidth = rail.modulesCapacity * MOD_WIDTH + 30;
               const slotCount = Math.floor(rail.modulesCapacity);
+              const railH = getRailHeightForComponents(rail.id, project.components);
               const isSelected = selectedRailId === rail.id || multiRailSet.has(rail.id);
               const isManipulating = draggingRail?.id === rail.id || resizingRail?.id === rail.id;
               const canDragRail = activeTool === 'select' && !pendingPlaceCatalogItem && !spacePressed;
@@ -2453,6 +2855,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     onSelectWire(null);
                     onSelectBusbar(null);
                     onSelectDuct(null);
+                    onSelectCable(null);
                   }}
                   onPointerDown={(e) => {
                     if (!canDragRail || e.button !== 0 || e.shiftKey) return;
@@ -2479,9 +2882,9 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                   {(isSelected || isManipulating) && (
                     <rect
                       x={railX}
-                      y={rail.y - DEVICE_HEIGHT / 2}
+                      y={rail.y - railH / 2}
                       width={rail.modulesCapacity * MOD_WIDTH}
-                      height={DEVICE_HEIGHT}
+                      height={railH}
                       rx={3}
                       fill="rgba(79, 107, 237, 0.04)"
                       stroke="#4F6BED"
@@ -2491,25 +2894,67 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     />
                   )}
 
-                  <text
-                    x={railX - 4}
-                    y={rail.y - DEVICE_HEIGHT / 2 - 22}
-                    fontSize="13"
-                    fontWeight="600"
-                    fill={isSelected ? '#4338CA' : '#334155'}
-                    className="select-none"
-                  >
-                    {rail.name}
-                    <tspan
-                      dx={8}
-                      fontSize="10.5"
-                      fontWeight="500"
-                      fill="#64748B"
-                      className="font-mono-tabular"
-                    >
-                      {rail.modulesCapacity}m · {rail.modulesCapacity * 18}mm
-                    </tspan>
-                  </text>
+                  {(() => {
+                    const railTopY = rail.y - railH / 2;
+                    let labelY = railTopY - 14;
+                    const horzDucts = (project.ducts || []).filter(
+                      (d) => d.orientation === 'horizontal'
+                    );
+                    const overlappingDuct = horzDucts.find(
+                      (d) =>
+                        labelY - 11 <= d.y + 43 &&
+                        labelY + 3 >= d.y - 2 &&
+                        railX < d.x + d.lengthPx &&
+                        railX + 180 > d.x
+                    );
+                    const compactMode = Boolean(overlappingDuct);
+                    if (overlappingDuct) {
+                      labelY = Math.max(overlappingDuct.y + 42 + 9, railTopY - 3);
+                      if (labelY > railTopY - 2) {
+                        labelY = railTopY - 3;
+                      }
+                    }
+                    const vertLeftDuct = (project.ducts || []).find(
+                      (d) => d.orientation === 'vertical' && d.x < railX && d.x + 42 > railX - 18
+                    );
+                    const labelX = vertLeftDuct ? Math.max(railX, vertLeftDuct.x + 48) : railX - 4;
+                    const labelText = `${rail.name} · ${rail.modulesCapacity}m · ${rail.modulesCapacity * 18}mm`;
+                    const approxPillW = Math.min(rail.modulesCapacity * MOD_WIDTH, labelText.length * 5.9 + 14);
+                    return (
+                      <g className="pointer-events-none select-none">
+                        {compactMode && (
+                          <rect
+                            x={labelX - 5}
+                            y={labelY - 10}
+                            width={approxPillW}
+                            height={13}
+                            rx={3}
+                            fill="rgba(248, 250, 252, 0.92)"
+                            stroke="rgba(148, 163, 184, 0.45)"
+                            strokeWidth={0.6}
+                          />
+                        )}
+                        <text
+                          x={labelX}
+                          y={labelY}
+                          fontSize={compactMode ? '10' : '12.5'}
+                          fontWeight="600"
+                          fill={isSelected ? '#4338CA' : '#334155'}
+                        >
+                          {rail.name}
+                          <tspan
+                            dx={6}
+                            fontSize={compactMode ? '9.5' : '10.5'}
+                            fontWeight="500"
+                            fill="#64748B"
+                            className="font-mono-tabular"
+                          >
+                            {rail.modulesCapacity}m · {rail.modulesCapacity * 18}mm
+                          </tspan>
+                        </text>
+                      </g>
+                    );
+                  })()}
 
                   <rect
                     x={railX - 15}
@@ -2570,6 +3015,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                         onSelectWire(null);
                         onSelectBusbar(null);
                         onSelectDuct(null);
+                        onSelectCable(null);
                         setResizingRail({
                           id: rail.id,
                           startClientX: e.clientX,
@@ -2608,19 +3054,22 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     </g>
                   )}
 
-                  {hoverSlot && hoverSlot.railId === rail.id && pendingPlaceCatalogItem && (
-                    <rect
-                      x={railX + hoverSlot.posMod * MOD_WIDTH}
-                      y={rail.y - DEVICE_HEIGHT / 2}
-                      width={pendingPlaceCatalogItem.defaultModules * MOD_WIDTH}
-                      height={DEVICE_HEIGHT}
-                      rx={4}
-                      fill={hoverSlot.valid ? 'rgba(79, 107, 237, 0.14)' : 'rgba(239, 68, 68, 0.14)'}
-                      stroke={hoverSlot.valid ? '#4F6BED' : '#EF4444'}
-                      strokeWidth={1.8}
-                      strokeDasharray="4 3"
-                    />
-                  )}
+                  {hoverSlot && hoverSlot.railId === rail.id && pendingPlaceCatalogItem && (() => {
+                    const hoverH = getCatalogItemHeightPx(pendingPlaceCatalogItem);
+                    return (
+                      <rect
+                        x={railX + hoverSlot.posMod * MOD_WIDTH}
+                        y={rail.y - hoverH / 2}
+                        width={pendingPlaceCatalogItem.defaultModules * MOD_WIDTH}
+                        height={hoverH}
+                        rx={4}
+                        fill={hoverSlot.valid ? 'rgba(79, 107, 237, 0.14)' : 'rgba(239, 68, 68, 0.14)'}
+                        stroke={hoverSlot.valid ? '#4F6BED' : '#EF4444'}
+                        strokeWidth={1.8}
+                        strokeDasharray="4 3"
+                      />
+                    );
+                  })()}
                 </g>
               );
             })}
@@ -2630,7 +3079,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
               const p2 = getTerminalCoords(project, wire.toId, wire.toTerminal);
               if (!p1 || !p2) return null;
-              const pathD = buildRoundedOrthogonalPath(p1, p2, idx, ducts, panelBounds);
+              const pathD = buildRoundedOrthogonalPath(p1, p2, idx, ducts, panelBounds, componentRects);
               const isSelected = selectedWireId === wire.id;
               const isEnergized = simulation.energizedWireIds[wire.id];
               const isFaulted = simulation.faultedWireIds[wire.id];
@@ -2646,6 +3095,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     onSelectBusbar(null);
                     onSelectDuct(null);
                     onSelectRail(null);
+                    onSelectCable(null);
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -2712,26 +3162,37 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
             {wireStart && cursorSvgPos && (
               <path
                 d={buildRoundedOrthogonalPath(
-                  { x: wireStart.x, y: wireStart.y, side: 'top' },
+                  {
+                    x: wireStart.x,
+                    y: wireStart.y,
+                    side: wireStart.side ?? 'top',
+                    exitDir: wireStart.exitDir,
+                    tier: wireStart.tier,
+                  },
                   clampWirePoint({ x: cursorSvgPos.x, y: cursorSvgPos.y }, panelBounds),
                   0,
                   ducts,
-                  panelBounds
+                  panelBounds,
+                  componentRects
                 )}
                 fill="none"
                 stroke="#4F6BED"
                 strokeWidth={2}
                 strokeDasharray="5 4"
+                className="pointer-events-none"
               />
             )}
 
-            {/* ================= DIN RAIL COMPONENTS ================= */}
-            {project.components.map((comp) => {
-              const rail = project.rails.find((r) => r.id === comp.railId);
-              if (!rail) return null;
-              const railX = rail.x ?? RAIL_LEFT_X;
-              const x = railX + comp.positionMod * MOD_WIDTH;
-              const y = rail.y - DEVICE_HEIGHT / 2;
+            {/* ================= DIN RAIL & BACKPLATE COMPONENTS ================= */}
+            {project.components
+              .filter((comp) => !isPanelDoorMounted(comp))
+              .map((comp) => {
+                const rail = project.rails.find((r) => r.id === comp.railId);
+                if (!rail) return null;
+                const railX = rail.x ?? RAIL_LEFT_X;
+                const compH = getComponentHeightPx(comp);
+                const x = railX + comp.positionMod * MOD_WIDTH;
+                const y = rail.y - compH / 2;
               const terms = getTerminalsForComponent(comp);
               const dimmed =
                 showCoOverlay &&
@@ -2772,6 +3233,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                       onSelectBusbar(null);
                       onSelectDuct(null);
                       onSelectRail(null);
+                      onSelectCable(null);
                     }}
                     onToggleBreaker={(e) => {
                       e.stopPropagation();
@@ -2860,6 +3322,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     onSelectWire(null);
                     onSelectDuct(null);
                     onSelectRail(null);
+                    onSelectCable(null);
                   }}
                   onPointerDown={(e) => {
                     if (activeTool !== 'select' || spacePressed || e.button !== 0 || e.shiftKey) return;
@@ -2948,6 +3411,462 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                           stroke="#713F12"
                           strokeWidth={1.2}
                         />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })}
+
+            {/* ================= PANEL DOOR MOUNTED HARDWARE (Ø22mm PILOT LAMPS) ================= */}
+            {project.components
+              .filter((comp) => isPanelDoorMounted(comp))
+              .map((comp) => {
+                const pos = getDoorMountedComponentPosition(comp, panelBounds);
+                const terms = getTerminalsForComponent(comp);
+                const dimmed =
+                  showCoOverlay &&
+                  selectedComponentId &&
+                  selectedHierarchyIds.size > 0 &&
+                  !selectedHierarchyIds.has(comp.id);
+
+                return (
+                  <g
+                    key={comp.id}
+                    transform={`translate(${pos.x}, ${pos.y})`}
+                    opacity={dimmed ? 0.35 : 1}
+                  >
+                    <DinComponentSvg
+                      component={comp}
+                      terminals={terms}
+                      elecState={simulation.componentStates[comp.id]}
+                      selected={selectedComponentId === comp.id || multiCompSet.has(comp.id)}
+                      showIkOverlay={showIkOverlay}
+                      wiringActive={activeTool === 'wire' || wireStart !== null}
+                      hoveredTerminalKey={hoveredTerminalKey}
+                      activeWireStartKey={
+                        wireStart ? `${wireStart.entityId}::${wireStart.terminalId}` : null
+                      }
+                      onSelect={(e) => {
+                        e.stopPropagation();
+                        if (suppressNextClickRef.current) {
+                          suppressNextClickRef.current = false;
+                          return;
+                        }
+                        if (e.shiftKey) {
+                          toggleEntityInMultiSelection('components', comp.id);
+                          return;
+                        }
+                        onSetMultiSelection(EMPTY_MULTI_SELECTION);
+                        onSelectComponent(comp.id);
+                        onSelectWire(null);
+                        onSelectBusbar(null);
+                        onSelectDuct(null);
+                        onSelectRail(null);
+                        onSelectCable(null);
+                      }}
+                      onToggleBreaker={(e) => {
+                        e.stopPropagation();
+                        onToggleBreaker(comp.id);
+                      }}
+                      onTestRcd={(e) => {
+                        e.stopPropagation();
+                        onTestRcd(comp.id);
+                      }}
+                      onTerminalClick={(term: TerminalDef, e) =>
+                        handleTerminalAction(comp.id, term.id, term.role, e)
+                      }
+                      onTerminalHover={(term) =>
+                        setHoveredTerminalKey(term ? `${comp.id}::${term.id}` : null)
+                      }
+                      onDragStart={(e) => {
+                        if (activeTool !== 'select' || spacePressed || e.button !== 0 || e.shiftKey) return;
+                        e.stopPropagation();
+                        if (multiTotalCount > 1 && multiCompSet.has(comp.id)) {
+                          setDraggingGroup({
+                            startClientX: e.clientX,
+                            startClientY: e.clientY,
+                            snapshot: captureSelectionSnapshot(multiSelection),
+                          });
+                          return;
+                        }
+                        setDraggingComp({
+                          id: comp.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          origPosMod: comp.positionMod,
+                          origRailId: comp.railId,
+                          isDoor: true,
+                          origMountX: pos.x,
+                          origMountY: pos.y,
+                        });
+                      }}
+                    />
+                  </g>
+                );
+              })}
+
+            {/* ================= EXTERNAL FIELD CABLES (CABLE IN & CABLE OUT) ================= */}
+            {(project.cables || []).map((cable: PanelCable) => {
+              const cores = getCableCoreTerminals(cable);
+              const spec = FIELD_CABLE_SPECS[cable.cableType] || FIELD_CABLE_SPECS.NYM;
+              const glandW = getCableGlandWidthPx(cores.length);
+              const sheathW = Math.min(20, Math.max(10, cores.length * 2.4 + 6));
+              const isTop = cable.entrySide === 'top';
+              const isIn = cable.direction === 'in';
+              const wallY = isTop ? panelBounds.y : panelBounds.bottom;
+              const badgeStagger = cableStaggerMap.get(cable.id) ?? 0;
+              const tailExt = 82 + badgeStagger * 26;
+              const sweepDx = isIn ? -34 : 34;
+              const outerEndX = cable.x + sweepDx;
+              const outerEndY = isTop ? wallY - tailExt : wallY + tailExt;
+              const ctrl1X = outerEndX;
+              const ctrl1Y = isTop ? wallY - tailExt * 0.48 : wallY + tailExt * 0.48;
+              const ctrl2X = cable.x;
+              const ctrl2Y = isTop ? wallY - 46 : wallY + 46;
+              const glandMouthY = isTop ? wallY - 12 : wallY + 12;
+              const outerCableD = `M ${outerEndX} ${outerEndY} C ${ctrl1X} ${ctrl1Y}, ${ctrl2X} ${ctrl2Y}, ${cable.x} ${glandMouthY}`;
+              const armorCollarY1 = isTop ? wallY - 22 : wallY + 13;
+              const armorCollarH = 9;
+              const midLabelPt = {
+                x: cable.x + (isIn ? -16 : 16),
+                y: isTop ? wallY - (52 + badgeStagger * 10) : wallY + (54 + badgeStagger * 10),
+              };
+              const isSelected = selectedCableId === cable.id;
+              const cableSim = simulation.cableStates?.[cable.id];
+              const isEnergized = Boolean(cableSim?.energized);
+
+              const glandFill =
+                spec.glandTone === 'brass'
+                  ? '#D97706'
+                  : spec.glandTone === 'nickel'
+                  ? '#94A3B8'
+                  : '#475569';
+              const glandStroke =
+                spec.glandTone === 'brass'
+                  ? '#78350F'
+                  : spec.glandTone === 'nickel'
+                  ? '#334155'
+                  : '#0F172A';
+              const specText = `${cable.cableType} ${cable.cores}×${cable.crossSectionMm2}mm²`;
+
+              return (
+                <g
+                  key={cable.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSetMultiSelection(EMPTY_MULTI_SELECTION);
+                    onSelectCable(cable.id);
+                    onSelectComponent(null);
+                    onSelectWire(null);
+                    onSelectBusbar(null);
+                    onSelectDuct(null);
+                    onSelectRail(null);
+                  }}
+                  onPointerDown={(e) => {
+                    if (activeTool !== 'select' || spacePressed || e.button !== 0 || e.shiftKey) return;
+                    e.stopPropagation();
+                    setDraggingCable({
+                      id: cable.id,
+                      startClientX: e.clientX,
+                      origX: cable.x,
+                    });
+                  }}
+                  className={activeTool === 'select' ? 'cursor-ew-resize' : 'cursor-pointer'}
+                >
+                  {/* Selection halo */}
+                  {isSelected && (
+                    <path
+                      d={outerCableD}
+                      fill="none"
+                      stroke="#4F6BED"
+                      strokeWidth={sheathW + 8}
+                      strokeLinecap="round"
+                      opacity={0.28}
+                    />
+                  )}
+
+                  {/* Subtle drop shadow under sweeping physical outer cable */}
+                  <path
+                    d={outerCableD}
+                    fill="none"
+                    stroke="rgba(15, 23, 42, 0.2)"
+                    strokeWidth={sheathW + 3}
+                    strokeLinecap="round"
+                  />
+
+                  {/* Outer jacket border */}
+                  <path
+                    d={outerCableD}
+                    fill="none"
+                    stroke={spec.jacketBorderColor}
+                    strokeWidth={sheathW + 2}
+                    strokeLinecap="round"
+                  />
+
+                  {/* Main PVC/XLPE cable outer jacket */}
+                  <path
+                    d={outerCableD}
+                    fill="none"
+                    stroke={spec.jacketColor}
+                    strokeWidth={sheathW}
+                    strokeLinecap="round"
+                  />
+
+                  {/* Longitudinal glossy round-cable shading highlight */}
+                  <path
+                    d={outerCableD}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.18)"
+                    strokeWidth={Math.max(2, sheathW * 0.28)}
+                    strokeLinecap="round"
+                  />
+
+                  {/* N2XY XLPE Red Tracer Stripe */}
+                  {spec.stripeColor && (
+                    <path
+                      d={outerCableD}
+                      fill="none"
+                      stroke={spec.stripeColor}
+                      strokeWidth={2.4}
+                      strokeLinecap="round"
+                      opacity={0.92}
+                    />
+                  )}
+
+                  {/* NYFGBY Galvanized Steel Wire Armor (SWA) pattern + stripped armor collar */}
+                  {spec.armoured && (
+                    <>
+                      <path
+                        d={outerCableD}
+                        fill="none"
+                        stroke="#94A3B8"
+                        strokeWidth={sheathW * 0.65}
+                        strokeDasharray="2 3.5"
+                        opacity={0.45}
+                      />
+                      <rect
+                        x={cable.x - sheathW / 2 - 1}
+                        y={armorCollarY1}
+                        width={sheathW + 2}
+                        height={armorCollarH}
+                        rx={1.5}
+                        fill="#CBD5E1"
+                        stroke="#475569"
+                        strokeWidth={0.9}
+                      />
+                      {Array.from({ length: 4 }).map((_, aIdx) => (
+                        <line
+                          key={aIdx}
+                          x1={cable.x - sheathW / 2 + 2 + aIdx * 3.5}
+                          y1={armorCollarY1 + 1}
+                          x2={cable.x - sheathW / 2 + 4 + aIdx * 3.5}
+                          y2={armorCollarY1 + armorCollarH - 1}
+                          stroke="#475569"
+                          strokeWidth={1}
+                        />
+                      ))}
+                    </>
+                  )}
+
+                  {/* LiYCY Tinned-Copper Braided Shield Collar */}
+                  {spec.shielded && (
+                    <rect
+                      x={cable.x - sheathW / 2 - 0.5}
+                      y={armorCollarY1}
+                      width={sheathW + 1}
+                      height={7}
+                      rx={1.5}
+                      fill="#E2E8F0"
+                      stroke="#64748B"
+                      strokeWidth={0.8}
+                      strokeDasharray="1.5 1.5"
+                    />
+                  )}
+
+                  {/* Wrap-around yellow/white heat-shrink cable ID collar */}
+                  <g transform={`translate(${midLabelPt.x}, ${midLabelPt.y})`}>
+                    <rect
+                      x={-11}
+                      y={-5}
+                      width={22}
+                      height={10}
+                      rx={2}
+                      fill={isIn ? '#FEF08A' : '#E0F2FE'}
+                      stroke={isIn ? '#CA8A04' : '#0284C7'}
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={0}
+                      y={2.5}
+                      textAnchor="middle"
+                      fontSize="6.5"
+                      fontWeight="800"
+                      fill="#0F172A"
+                      className="font-mono-tabular select-none"
+                    >
+                      {cable.label}
+                    </text>
+                  </g>
+
+                  {/* Hex PG/M Cable Gland Nut + Locknut Collar seated on enclosure wall */}
+                  <rect
+                    x={cable.x - (sheathW + 10) / 2}
+                    y={isTop ? wallY - 14 : wallY + 4}
+                    width={sheathW + 10}
+                    height={10}
+                    rx={2}
+                    fill={glandFill}
+                    stroke={glandStroke}
+                    strokeWidth={0.95}
+                  />
+                  {/* Hex facet lines */}
+                  <line
+                    x1={cable.x - (sheathW + 10) / 4}
+                    y1={isTop ? wallY - 14 : wallY + 4}
+                    x2={cable.x - (sheathW + 10) / 4}
+                    y2={isTop ? wallY - 4 : wallY + 14}
+                    stroke={glandStroke}
+                    strokeWidth={0.7}
+                    opacity={0.7}
+                  />
+                  <line
+                    x1={cable.x + (sheathW + 10) / 4}
+                    y1={isTop ? wallY - 14 : wallY + 4}
+                    x2={cable.x + (sheathW + 10) / 4}
+                    y2={isTop ? wallY - 4 : wallY + 14}
+                    stroke={glandStroke}
+                    strokeWidth={0.7}
+                    opacity={0.7}
+                  />
+                  {/* Enclosure inside locknut */}
+                  <rect
+                    x={cable.x - glandW / 2}
+                    y={wallY - 4}
+                    width={glandW}
+                    height={9}
+                    rx={2}
+                    fill="#F8FAFC"
+                    stroke={isSelected ? '#4F6BED' : '#475569'}
+                    strokeWidth={isSelected ? 1.8 : 1}
+                  />
+
+                  {/* Direction & Spec Tag next to cable tail */}
+                  <g transform={`translate(${outerEndX}, ${isTop ? outerEndY - 14 : outerEndY + 16})`}>
+                    <rect
+                      x={-Math.max(52, specText.length * 3.1 + 22)}
+                      y={-10}
+                      width={Math.max(104, specText.length * 6.2 + 44)}
+                      height={20}
+                      rx={4}
+                      fill={isSelected ? '#EEF2FF' : '#FFFFFF'}
+                      stroke={isSelected ? '#4F6BED' : isIn ? '#10B981' : '#3B82F6'}
+                      strokeWidth={isSelected ? 1.6 : 1.1}
+                    />
+                    <rect
+                      x={-Math.max(52, specText.length * 3.1 + 22) + 3}
+                      y={-7}
+                      width={26}
+                      height={14}
+                      rx={2.5}
+                      fill={isIn ? '#059669' : '#2563EB'}
+                    />
+                    <text
+                      x={-Math.max(52, specText.length * 3.1 + 22) + 16}
+                      y={3}
+                      textAnchor="middle"
+                      fontSize="8"
+                      fontWeight="800"
+                      fill="#FFFFFF"
+                    >
+                      {isIn ? (isTop ? '↓ IN' : '↑ IN') : isTop ? '↑ OUT' : '↓ OUT'}
+                    </text>
+                    <text
+                      x={13}
+                      y={3}
+                      textAnchor="middle"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      fill="#1E293B"
+                      className="font-mono-tabular select-none"
+                    >
+                      {specText}
+                    </text>
+                    {isEnergized && (
+                      <circle
+                        cx={Math.max(52, specText.length * 3.1 + 22) - 7}
+                        cy={0}
+                        r={3}
+                        fill="#10B981"
+                      />
+                    )}
+                  </g>
+
+                  {/* Inside Rim Stripped Core Breakout Conductors + Bootlace Ferrule Terminals */}
+                  {cores.map((core, cIdx) => {
+                    const coord = getCableTerminalCoords(project, cable, core.id);
+                    if (!coord) return null;
+                    const tKey = `${cable.id}::${core.id}`;
+                    const hovered = hoveredTerminalKey === tKey;
+                    const start =
+                      wireStart?.entityId === cable.id && wireStart?.terminalId === core.id;
+                    const tState = cableSim?.terminals[core.id];
+                    const hasVoltage = Boolean(tState && tState.voltageV > 0);
+                    const labelY = isTop ? coord.y + 13 : coord.y - 9;
+                    const originX = cable.x + (cIdx - (cores.length - 1) / 2) * 2.1;
+                    const originY = wallY + (isTop ? 5 : -5);
+
+                    return (
+                      <g
+                        key={core.id}
+                        className="cursor-crosshair"
+                        onClick={(e) => handleTerminalAction(cable.id, core.id, core.role, e)}
+                        onMouseEnter={() => setHoveredTerminalKey(tKey)}
+                        onMouseLeave={() => setHoveredTerminalKey(null)}
+                      >
+                        {/* Sweeping S-curve fanned inner insulated conductor from gland into ferrule */}
+                        <path
+                          d={`M ${originX} ${originY} C ${originX} ${coord.y - (isTop ? 9 : -9)}, ${coord.x} ${originY + (isTop ? 7 : -7)}, ${coord.x} ${coord.y}`}
+                          fill="none"
+                          stroke={core.insulationHex}
+                          strokeWidth={2.7}
+                          strokeLinecap="round"
+                        />
+                        {hasVoltage && (
+                          <circle
+                            cx={coord.x}
+                            cy={coord.y}
+                            r={9}
+                            fill={core.insulationHex}
+                            opacity={0.2}
+                          />
+                        )}
+                        <circle
+                          cx={coord.x}
+                          cy={coord.y}
+                          r={6}
+                          fill="#F8FAFC"
+                          stroke={
+                            start
+                              ? '#4F6BED'
+                              : hovered
+                              ? '#3B82F6'
+                              : core.insulationHex
+                          }
+                          strokeWidth={start || hovered ? 2.2 : 1.7}
+                        />
+                        <circle cx={coord.x} cy={coord.y} r={2.2} fill={core.insulationHex} />
+                        <text
+                          x={coord.x}
+                          y={labelY}
+                          textAnchor="middle"
+                          fontSize="7"
+                          fontWeight="700"
+                          fill="#334155"
+                          className="font-mono-tabular select-none pointer-events-none"
+                        >
+                          {core.label}
+                        </text>
                       </g>
                     );
                   })}

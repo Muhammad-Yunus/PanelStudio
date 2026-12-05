@@ -36,7 +36,7 @@ export const ExportSheetView: React.FC<ExportSheetViewProps> = ({
       'Zone',
       'Load_kW',
     ];
-    const rows = project.components.map((c, idx) => [
+    const compRows = project.components.map((c, idx) => [
       idx + 1,
       c.type,
       BRAND_META[c.brand].label,
@@ -51,6 +51,22 @@ export const ExportSheetView: React.FC<ExportSheetViewProps> = ({
       c.zone,
       c.loadKw,
     ]);
+    const cableRows = (project.cables || []).map((c, idx) => [
+      project.components.length + idx + 1,
+      c.direction === 'in' ? 'CABLE_IN' : 'CABLE_OUT',
+      c.cableType,
+      c.glandSize || '-',
+      c.entrySide.toUpperCase(),
+      `"${c.label.replace(/"/g, '""')}"`,
+      '-',
+      '-',
+      '-',
+      0,
+      `${c.cores}x${c.crossSectionMm2}mm2 / ${c.lengthM}m`,
+      `"${(c.destinationNote || '-').replace(/"/g, '""')}"`,
+      0,
+    ]);
+    const rows = [...compRows, ...cableRows];
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -298,6 +314,69 @@ export const ExportSheetView: React.FC<ExportSheetViewProps> = ({
                   Total items: {project.components.length} | Total DIN-modules: {totalModules} | Active Load: {simulation.totalLoadKw} kW
                 </div>
               </div>
+
+              {/* Field Cables Schedule (Cable In & Cable Out) */}
+              {(project.cables?.length ?? 0) > 0 && (
+                <div className="mt-6">
+                  <h2 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-emerald-600" />
+                    Field Cables Schedule (Cable In &amp; Cable Out)
+                  </h2>
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-y border-slate-200 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                        <th className="py-2 px-2">#</th>
+                        <th className="py-2 px-2">Label</th>
+                        <th className="py-2 px-2">Direction</th>
+                        <th className="py-2 px-2">Cable Type</th>
+                        <th className="py-2 px-2">Spec</th>
+                        <th className="py-2 px-2">Gland &amp; Entry</th>
+                        <th className="py-2 px-2">Length</th>
+                        <th className="py-2 px-2">Destination / Target</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {project.cables!.map((cable, idx) => {
+                        const targetComp = cable.targetEntityId
+                          ? project.components.find((c) => c.id === cable.targetEntityId)
+                          : undefined;
+                        return (
+                          <tr key={cable.id} className="hover:bg-slate-50/80">
+                            <td className="py-2 px-2 font-mono-tabular text-slate-400">{idx + 1}</td>
+                            <td className="py-2 px-2 font-semibold text-slate-900">{cable.label}</td>
+                            <td className="py-2 px-2">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  cable.direction === 'in'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-blue-100 text-blue-800'
+                                }`}
+                              >
+                                {cable.direction === 'in' ? 'Cable In' : 'Cable Out'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 font-mono-tabular font-medium text-slate-800">
+                              {cable.cableType}
+                            </td>
+                            <td className="py-2 px-2 font-mono-tabular text-slate-700">
+                              {cable.cores}×{cable.crossSectionMm2}mm²
+                            </td>
+                            <td className="py-2 px-2 font-mono-tabular text-slate-600">
+                              {cable.glandSize || 'M25'} · {cable.entrySide.toUpperCase()} ({cable.installMethod || 'conduit'})
+                            </td>
+                            <td className="py-2 px-2 font-mono-tabular text-slate-600">
+                              {cable.lengthM} m
+                            </td>
+                            <td className="py-2 px-2 text-slate-600">
+                              {targetComp ? `${targetComp.name} (${cable.destinationNote || ''})` : cable.destinationNote || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {/* 3.5cm Wiring Ducts Schedule */}
               {(project.ducts?.length ?? 0) > 0 && (

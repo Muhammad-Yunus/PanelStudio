@@ -93,6 +93,7 @@ export async function ensureSchemaAndSeed(
         busbars JSONB NOT NULL,
         comb_busbars JSONB NOT NULL,
         ducts JSONB NOT NULL DEFAULT '[]'::jsonb,
+        cables JSONB NOT NULL DEFAULT '[]'::jsonb,
         wires JSONB NOT NULL,
         plc_program JSONB NOT NULL,
         is_public BOOLEAN NOT NULL DEFAULT FALSE,
@@ -102,6 +103,7 @@ export async function ensureSchemaAndSeed(
       );
 
       ALTER TABLE projects ADD COLUMN IF NOT EXISTS ducts JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE projects ADD COLUMN IF NOT EXISTS cables JSONB NOT NULL DEFAULT '[]'::jsonb;
 
       CREATE TABLE IF NOT EXISTS component_catalog (
         id TEXT PRIMARY KEY,

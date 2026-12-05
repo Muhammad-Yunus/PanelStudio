@@ -65,7 +65,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         item.shortDesc.toLowerCase().includes(q) ||
         item.series.toLowerCase().includes(q) ||
         item.sku.toLowerCase().includes(q) ||
-        item.brand.toLowerCase().includes(q)
+        item.brand.toLowerCase().includes(q) ||
+        item.type.toLowerCase().includes(q)
       );
     });
   }, [catalog, search, brandFilter]);
@@ -224,29 +225,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   {!isCollapsed && (
                     <div className="mt-1 space-y-0.5">
                       {items.map((item) => {
-                        const disabled = Boolean(item.requiresThreePhase && phases === 1);
+                        const isThreePhaseUpgrade = Boolean(item.requiresThreePhase && phases === 1);
                         const isPending = pendingPlaceItem?.id === item.id;
                         return (
                           <div
                             key={item.id}
-                            draggable={!disabled}
+                            draggable
                             onDragStart={(e) => {
-                              if (disabled) return;
                               e.dataTransfer.setData(
                                 'application/panel-catalog-id',
                                 JSON.stringify(item)
                               );
                             }}
                             onClick={() => {
-                              if (disabled) return;
                               onPickCatalogItem(isPending ? null : item);
                             }}
-                            className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md transition-colors ${
-                              disabled
-                                ? 'opacity-40 cursor-not-allowed'
-                                : isPending
-                                ? 'bg-[#E5ECFF] border border-indigo-400 dark:bg-blue-950/70 dark:border-blue-500/70 cursor-pointer'
-                                : 'hover:bg-[#EBF1FA] dark:hover:bg-[#172135] border border-transparent cursor-pointer'
+                            className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md transition-colors cursor-pointer ${
+                              isPending
+                                ? 'bg-[#E5ECFF] border border-indigo-400 dark:bg-blue-950/70 dark:border-blue-500/70'
+                                : 'hover:bg-[#EBF1FA] dark:hover:bg-[#172135] border border-transparent'
                             }`}
                           >
                             <ComponentThumbnailSvg item={item} />
@@ -255,13 +252,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                                 <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
                                   {item.name}
                                 </span>
-                                <span className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
+                                <span className="text-[10.5px] font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0 flex items-center gap-1">
+                                  {item.requiresThreePhase && (
+                                    <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 text-[9px] font-bold">
+                                      3P
+                                    </span>
+                                  )}
                                   {item.specsSummary}
                                 </span>
                               </div>
                               <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                                {disabled
-                                  ? 'Not available for single-phase'
+                                {isThreePhaseUpgrade
+                                  ? `${BRAND_META[item.brand].short} · Auto-switches panel to 3ph 400V`
                                   : `${BRAND_META[item.brand].short} · ${item.shortDesc}`}
                               </div>
                             </div>

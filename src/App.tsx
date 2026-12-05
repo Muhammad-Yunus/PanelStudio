@@ -35,18 +35,24 @@ import {
   checkPanelBoundaryOverflows,
   clampDuctToBounds,
   computeMinRequiredPanelMm,
+  DOOR_PILOT_SIZE_PX,
   findFreeSlotAcrossRails,
   findNearestFreeSlotOnRail,
   findOptimalNewBusbarPlacement,
   findOptimalNewDuctPlacement,
   findOptimalNewRailPlacement,
   getActivePanelBounds,
+  getCatalogItemHeightPx,
+  getComponentHeightPx,
   getPanelDimensionsMm,
+  getRailHeightForComponents,
   getRailWidthLimits,
   isBusbarPositionValid,
   isDuctPositionValid,
+  isPanelDoorMounted,
   isRailPositionValid,
   isRailWithinBounds,
+  LAYOUT_DEVICE_HEIGHT,
   LAYOUT_DUCT_WIDTH_PX,
   LAYOUT_RAIL_LEFT_X,
   MAX_PANEL_HEIGHT_MM,
@@ -64,11 +70,19 @@ import {
 } from './engine/antiOverlap.ts';
 import { findOptimalPanelDimensions, tryRelayoutToTargetSize } from './engine/autoRelayout.ts';
 import { solvePanelSimulation } from './engine/electricalSolver.ts';
+import {
+  autoWireCableToPanel,
+  buildDefaultCable,
+  clampCablePosition,
+} from './engine/cables.ts';
+import { autoFixPanel, autoRoutePanel } from './engine/panelAutoFix.ts';
 import type {
   BusbarBlock,
   CableDuct,
   CatalogItem,
   DinRail,
+  FieldCableDirection,
+  PanelCable,
   PanelComponent,
   PanelProject,
   PanelSettings,
@@ -121,6 +135,7 @@ export default function App() {
   const [selectedBusbarId, setSelectedBusbarId] = useState<string | null>(null);
   const [selectedDuctId, setSelectedDuctId] = useState<string | null>(null);
   const [selectedRailId, setSelectedRailId] = useState<string | null>(null);
+  const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
   const [multiSelection, setMultiSelection] = useState<CanvasSelection>(EMPTY_CANVAS_SELECTION);
   const [showIkOverlay, setShowIkOverlay] = useState(false);
   const [showCoOverlay, setShowCoOverlay] = useState(false);
@@ -153,12 +168,21 @@ export default function App() {
   });
   const [cloudSyncBanner, setCloudSyncBanner] = useState<string | null>(null);
   const [boundaryWarning, setBoundaryWarning] = useState<string | null>(null);
+  const [autoActionNotice, setAutoActionNotice] = useState<string | null>(null);
 
   const notifyBoundaryBlock = useCallback((msg: string) => {
     setBoundaryWarning(msg);
     setTimeout(() => {
       setBoundaryWarning((cur) => (cur === msg ? null : cur));
     }, 4500);
+  }, []);
+
+  const notifyAutoAction = useCallback((msg: string) => {
+    setAutoActionNotice(msg);
+    setCloudSyncBanner(msg);
+    setTimeout(() => {
+      setAutoActionNotice((cur) => (cur === msg ? null : cur));
+    }, 5000);
   }, []);
 
   // Real-time Electrical & Signal Solver
@@ -218,25 +242,50 @@ export default function App() {
     []
   );
 
+  const handleUndoSteps = useCallback(
+    (steps = 1): boolean => {
+      if (historyPast.length === 0 || steps <= 0) return false;
+      const count = Math.min(steps, historyPast.length);
+      const targetProject = historyPast[historyPast.length - count];
+      const undoneSlices = historyPast
+        .slice(historyPast.length - count + 1)
+        .map((p) => cloneProject(p))
+        .reverse();
+      setHistoryPast((past) => past.slice(0, Math.max(0, past.length - count)));
+      setHistoryFuture((future) => [cloneProject(project), ...undoneSlices, ...future].slice(0, 30));
+      setProject(cloneProject(targetProject));
+      setSelectedComponentId(null);
+      setSelectedWireId(null);
+      setSelectedBusbarId(null);
+      setSelectedDuctId(null);
+      setSelectedRailId(null);
+      setSelectedCableId(null);
+      setMultiSelection(EMPTY_CANVAS_SELECTION);
+      setCloudSyncBanner(`Reverted ${count} change${count > 1 ? 's' : ''}`);
+      setTimeout(() => setCloudSyncBanner(null), 3500);
+      return true;
+    },
+    [historyPast, project]
+  );
+
   const handleUndo = useCallback(() => {
-    setHistoryPast((past) => {
-      if (past.length === 0) return past;
-      const previous = past[past.length - 1];
-      setHistoryFuture((future) => [cloneProject(project), ...future]);
-      setProject(previous);
-      return past.slice(0, -1);
-    });
-  }, [project]);
+    handleUndoSteps(1);
+  }, [handleUndoSteps]);
 
   const handleRedo = useCallback(() => {
-    setHistoryFuture((future) => {
-      if (future.length === 0) return future;
-      const next = future[0];
-      setHistoryPast((past) => [...past, cloneProject(project)]);
-      setProject(next);
-      return future.slice(1);
-    });
-  }, [project]);
+    if (historyFuture.length === 0) return;
+    const next = historyFuture[0];
+    setHistoryFuture((future) => future.slice(1));
+    setHistoryPast((past) => [...past.slice(-29), cloneProject(project)]);
+    setProject(cloneProject(next));
+    setSelectedComponentId(null);
+    setSelectedWireId(null);
+    setSelectedBusbarId(null);
+    setSelectedDuctId(null);
+    setSelectedRailId(null);
+    setSelectedCableId(null);
+    setMultiSelection(EMPTY_CANVAS_SELECTION);
+  }, [historyFuture, project]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -269,6 +318,7 @@ export default function App() {
         setSelectedBusbarId(null);
         setSelectedDuctId(null);
         setSelectedRailId(null);
+        setSelectedCableId(null);
         setPendingPlaceItem(null);
         setActiveTool('select');
         setMultiSelection({
@@ -287,6 +337,7 @@ export default function App() {
         setSelectedBusbarId(null);
         setSelectedDuctId(null);
         setSelectedRailId(null);
+        setSelectedCableId(null);
         setMultiSelection(EMPTY_CANVAS_SELECTION);
         setPendingPlaceItem(null);
         setActiveTool('select');
@@ -368,6 +419,15 @@ export default function App() {
             }));
             setSelectedRailId(null);
           }
+        } else if (selectedCableId) {
+          commitProjectChange((prev) => ({
+            ...prev,
+            cables: (prev.cables || []).filter((c) => c.id !== selectedCableId),
+            wires: prev.wires.filter(
+              (w) => w.fromId !== selectedCableId && w.toId !== selectedCableId
+            ),
+          }));
+          setSelectedCableId(null);
         }
       } else if (e.altKey && e.key.toLowerCase() === 'w') {
         e.preventDefault();
@@ -388,6 +448,7 @@ export default function App() {
     selectedBusbarId,
     selectedDuctId,
     selectedRailId,
+    selectedCableId,
     multiSelection,
     wizardOpen,
     modalState.open,
@@ -586,6 +647,48 @@ export default function App() {
       setSelectedWireId(null);
       setSelectedBusbarId(null);
       setSelectedRailId(null);
+      setSelectedCableId(null);
+      setInspectorOpen(true);
+      return;
+    }
+
+    if (item.type === 'CABLE_IN' || item.type === 'CABLE_OUT') {
+      const direction: FieldCableDirection = item.type === 'CABLE_IN' ? 'in' : 'out';
+      const bounds = getActivePanelBounds(project);
+      const entrySide =
+        pt && pt.y > bounds.y + bounds.h / 2
+          ? 'bottom'
+          : pt && pt.y <= bounds.y + bounds.h / 2
+          ? 'top'
+          : undefined;
+      const cableType = item.id.includes('nyfgby') ? 'NYFGBY' : 'NYM';
+      const newCable = buildDefaultCable(project, {
+        direction,
+        cableType,
+        entrySide,
+        desiredX: pt?.x,
+      });
+      commitProjectChange((prev) => {
+        const placedCable: PanelCable = { ...newCable };
+        const draft: PanelProject = {
+          ...prev,
+          busbars: prev.busbars.map((b) => ({ ...b })),
+          wires: prev.wires.map((w) => ({ ...w })),
+          cables: [...(prev.cables || []), placedCable],
+        };
+        if (draft.components.length > 0) {
+          autoWireCableToPanel(draft, placedCable);
+        }
+        return draft;
+      });
+      setPendingPlaceItem(null);
+      setSelectedCableId(newCable.id);
+      setSelectedComponentId(null);
+      setSelectedWireId(null);
+      setSelectedBusbarId(null);
+      setSelectedDuctId(null);
+      setSelectedRailId(null);
+      setMultiSelection(EMPTY_CANVAS_SELECTION);
       setInspectorOpen(true);
       return;
     }
@@ -667,13 +770,94 @@ export default function App() {
       setSelectedWireId(null);
       setSelectedDuctId(null);
       setSelectedRailId(null);
+      setSelectedCableId(null);
       setMultiSelection(EMPTY_CANVAS_SELECTION);
       setInspectorOpen(true);
       return;
     }
 
+    const upgradeToThreePhase =
+      (item.defaultPoles === '3P' || item.defaultPoles === '4P') && project.settings.phases !== 3;
+    const effectiveSettings = upgradeToThreePhase
+      ? {
+          ...project.settings,
+          phases: 3 as const,
+          voltageV: 400 as const,
+          preset: `3ph 400V · ${project.settings.grounding}`,
+        }
+      : project.settings;
+
     const bounds = getActivePanelBounds(project);
     const compId = `cmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    if (item.defaultMountType === 'panel_door') {
+      const existingDoors = project.components.filter((c) => isPanelDoorMounted(c));
+      const fallbackX = Math.max(
+        bounds.x + 8,
+        bounds.right - DOOR_PILOT_SIZE_PX - 12 - existingDoors.length * 62
+      );
+      const fallbackY = bounds.y + 10;
+      const mountX = Math.max(
+        bounds.x + 4,
+        Math.min(
+          bounds.right - DOOR_PILOT_SIZE_PX - 4,
+          Math.round(pt ? pt.x - DOOR_PILOT_SIZE_PX / 2 : fallbackX)
+        )
+      );
+      const mountY = Math.max(
+        bounds.y + 4,
+        Math.min(
+          bounds.bottom - DOOR_PILOT_SIZE_PX - 4,
+          Math.round(pt ? pt.y - DOOR_PILOT_SIZE_PX / 2 : fallbackY)
+        )
+      );
+      const doorComp: PanelComponent = {
+        id: compId,
+        catalogId: item.id,
+        type: item.type,
+        brand: item.brand,
+        series: item.series,
+        sku: item.sku,
+        railId: project.rails[0]?.id || 'rail-1',
+        positionMod: 0,
+        mountType: 'panel_door',
+        mountX,
+        mountY,
+        modules: item.defaultModules,
+        heightPx: item.defaultHeightPx ?? DOOR_PILOT_SIZE_PX,
+        poles: item.defaultPoles,
+        name: item.name,
+        ratingA: item.defaultRatingA,
+        curve: item.defaultCurve,
+        breakingCapacityKa: item.defaultBreakingKa,
+        zone: 'Panel Door',
+        supplyDirection: 'top',
+        sourceId: project.components[0]?.id ?? null,
+        sourceRole: 'Grid',
+        loadKw: item.defaultLoadKw,
+        cableCrossSectionMm2: item.defaultCableMm2,
+        cableConductors: item.defaultCableConductors,
+        cableLengthM: 1.2,
+        cableInstallMethod: 'free_air',
+        criticalCircuit: false,
+        isOn: true,
+        tripped: false,
+        indicatorColor: 'green',
+      };
+      commitProjectChange((prev) => ({
+        ...prev,
+        settings: effectiveSettings,
+        components: [...prev.components, doorComp],
+      }));
+      setPendingPlaceItem(null);
+      setSelectedComponentId(compId);
+      setSelectedDuctId(null);
+      setSelectedRailId(null);
+      setSelectedCableId(null);
+      setInspectorOpen(true);
+      return;
+    }
+
     const newCompBase: PanelComponent = {
       id: compId,
       catalogId: item.id,
@@ -683,7 +867,9 @@ export default function App() {
       sku: item.sku,
       railId,
       positionMod: posMod,
+      mountType: item.defaultMountType || 'din_rail',
       modules: item.defaultModules,
+      heightPx: item.defaultHeightPx,
       poles: item.defaultPoles,
       name: item.name,
       ratingA: item.defaultRatingA,
@@ -691,7 +877,12 @@ export default function App() {
       breakingCapacityKa: item.defaultBreakingKa,
       rcdSensitivityMa: item.defaultRcdMa,
       rcdType: item.defaultRcdMa ? 'A' : undefined,
-      zone: item.category === 'AUTOMATION' ? 'PLC Control' : 'Living Room',
+      zone:
+        item.type === 'TERMINAL_BLOCK'
+          ? 'Field Terminations'
+          : item.category === 'AUTOMATION'
+          ? 'PLC Control'
+          : 'Living Room',
       supplyDirection: 'top',
       sourceId: project.components[0]?.id ?? null,
       sourceRole: item.category === 'AUTOMATION' ? '24V_PSU' : 'Grid',
@@ -712,46 +903,98 @@ export default function App() {
           ? 'RS485'
           : item.type === 'ETH_SWITCH'
           ? 'ETH'
-          : item.type === 'SOLENOID_VALVE'
-          ? 'Y0/Y1'
-          : item.type === 'VACUUM_GRIPPER'
-          ? 'Y2'
-          : item.type === 'PROXIMITY_SENSOR'
-          ? 'X0'
+          : item.type === 'TERMINAL_BLOCK'
+          ? 'X1'
           : undefined,
     };
 
-    const slot = findFreeSlotAcrossRails(project, railId, item.defaultModules, posMod);
+    const itemHeight = getCatalogItemHeightPx(item);
+    const slot = findFreeSlotAcrossRails(
+      project,
+      railId,
+      item.defaultModules,
+      posMod,
+      undefined,
+      itemHeight
+    );
     if (!slot) {
-      // Check if an expansion DIN rail fits strictly inside active enclosure bounds
-      const lastRail = project.rails[project.rails.length - 1];
-      const newRailY = (lastRail?.y ?? 186) + 270;
-      const newRail = {
-        id: `rail-${Date.now()}`,
-        name: `Rail ${project.rails.length + 1} — Expansion`,
-        modulesCapacity: lastRail?.modulesCapacity ?? 16,
-        y: newRailY,
-        x: lastRail?.x,
-      };
-      const candidate: PanelProject = {
-        ...project,
-        rails: [...project.rails, newRail],
-        busbars: project.busbars.map((b) =>
-          b.y >= newRailY - 120 ? { ...b, y: b.y + 270 } : b
-        ),
-        components: [...project.components, { ...newCompBase, railId: newRail.id, positionMod: 0 }],
-      };
-      if (!isRailWithinBounds(newRail, bounds) || checkPanelBoundaryOverflows(candidate).length > 0) {
-        notifyBoundaryBlock(
-          `Blocked: "${item.name}" (${item.defaultModules}m) would overflow active panel area (${bounds.widthMm}×${bounds.heightMm}mm). Enlarge panel width/height in Panel settings.`
+      // If a tall device (e.g. NSX250N MCCB) has horizontal room on a rail but needs vertical clearance,
+      // automatically shift rails and ducts within the current enclosure bounds to make it fit cleanly.
+      let autoFitted: PanelProject | null = null;
+      if (itemHeight > LAYOUT_DEVICE_HEIGHT) {
+        const horzSlot = findFreeSlotAcrossRails(
+          { ...project, ducts: [] },
+          railId,
+          item.defaultModules,
+          posMod,
+          undefined,
+          LAYOUT_DEVICE_HEIGHT
         );
-        setPendingPlaceItem(null);
-        return;
+        if (horzSlot) {
+          const preRelayout: PanelProject = {
+            ...project,
+            components: [
+              ...project.components,
+              { ...newCompBase, railId: horzSlot.railId, positionMod: horzSlot.posMod },
+            ],
+          };
+          const relaid = tryRelayoutToTargetSize(
+            preRelayout,
+            bounds.widthMm,
+            bounds.heightMm,
+            {
+              groupSimilar: false,
+              adaptiveBusbarSize: false,
+              requestedRailCount: project.rails.length,
+            }
+          );
+          if (relaid.fits) {
+            autoFitted = relaid.project;
+          }
+        }
       }
-      commitProjectChange(() => candidate);
+
+      if (autoFitted) {
+        commitProjectChange(() => ({ ...autoFitted!, settings: effectiveSettings }));
+      } else {
+        // Check if an expansion DIN rail fits strictly inside active enclosure bounds
+        const lastRail = project.rails[project.rails.length - 1];
+        const lastRailH = lastRail
+          ? getRailHeightForComponents(lastRail.id, project.components)
+          : LAYOUT_DEVICE_HEIGHT;
+        const newRailY = (lastRail?.y ?? 186) + lastRailH / 2 + itemHeight / 2 + 54;
+        const newRail = {
+          id: `rail-${Date.now()}`,
+          name: `Rail ${project.rails.length + 1} — Expansion`,
+          modulesCapacity: lastRail?.modulesCapacity ?? 16,
+          y: newRailY,
+          x: lastRail?.x,
+        };
+        const candidate: PanelProject = {
+          ...project,
+          settings: effectiveSettings,
+          rails: [...project.rails, newRail],
+          busbars: project.busbars.map((b) =>
+            b.y >= newRailY - 120 ? { ...b, y: b.y + Math.round(lastRailH / 2 + itemHeight / 2 + 54) } : b
+          ),
+          components: [...project.components, { ...newCompBase, railId: newRail.id, positionMod: 0 }],
+        };
+        if (
+          !isRailWithinBounds(newRail, bounds, candidate.components) ||
+          checkPanelBoundaryOverflows(candidate).length > 0
+        ) {
+          notifyBoundaryBlock(
+            `Blocked: "${item.name}" (${item.defaultModules}m) would overflow active panel area (${bounds.widthMm}×${bounds.heightMm}mm). Enlarge panel width/height in Panel settings.`
+          );
+          setPendingPlaceItem(null);
+          return;
+        }
+        commitProjectChange(() => candidate);
+      }
     } else {
       const candidate: PanelProject = {
         ...project,
+        settings: effectiveSettings,
         components: [
           ...project.components,
           { ...newCompBase, railId: slot.railId, positionMod: slot.posMod },
@@ -771,14 +1014,48 @@ export default function App() {
     setSelectedComponentId(compId);
     setSelectedDuctId(null);
     setSelectedRailId(null);
+    setSelectedCableId(null);
     setInspectorOpen(true);
   };
 
-  const handleMoveComponent = (id: string, railId: string, posMod: number) => {
+  const handleMoveComponent = (
+    id: string,
+    railId: string,
+    posMod: number,
+    doorPos?: { mountX: number; mountY: number }
+  ) => {
     setProject((prev) => {
       const target = prev.components.find((c) => c.id === id);
       if (!target) return prev;
-      const freeSlot = findNearestFreeSlotOnRail(prev, railId, target.modules, posMod, id);
+      if (doorPos || isPanelDoorMounted(target)) {
+        if (!doorPos) return prev;
+        const bounds = getActivePanelBounds(prev);
+        const clampedX = Math.max(
+          bounds.x + 4,
+          Math.min(bounds.right - DOOR_PILOT_SIZE_PX - 4, Math.round(doorPos.mountX))
+        );
+        const clampedY = Math.max(
+          bounds.y + 4,
+          Math.min(bounds.bottom - DOOR_PILOT_SIZE_PX - 4, Math.round(doorPos.mountY))
+        );
+        if (clampedX === target.mountX && clampedY === target.mountY) return prev;
+        return {
+          ...prev,
+          components: prev.components.map((c) =>
+            c.id === id
+              ? { ...c, mountType: 'panel_door' as const, mountX: clampedX, mountY: clampedY }
+              : c
+          ),
+        };
+      }
+      const freeSlot = findNearestFreeSlotOnRail(
+        prev,
+        railId,
+        target.modules,
+        posMod,
+        id,
+        getComponentHeightPx(target)
+      );
       if (freeSlot === null) return prev;
       if (freeSlot === target.positionMod && railId === target.railId) return prev;
       return {
@@ -1131,6 +1408,99 @@ export default function App() {
     setProject((prev) => applySelectionGroupMove(prev, selection, snapshot, dxPx, dyPx));
   };
 
+  const handleAddCable = (direction: FieldCableDirection) => {
+    const newCable = buildDefaultCable(project, { direction });
+    commitProjectChange((prev) => {
+      const placedCable: PanelCable = { ...newCable };
+      const draft: PanelProject = {
+        ...prev,
+        busbars: prev.busbars.map((b) => ({ ...b })),
+        wires: prev.wires.map((w) => ({ ...w })),
+        cables: [...(prev.cables || []), placedCable],
+      };
+      if (draft.components.length > 0) {
+        autoWireCableToPanel(draft, placedCable);
+      }
+      return draft;
+    });
+    setSelectedCableId(newCable.id);
+    setSelectedComponentId(null);
+    setSelectedWireId(null);
+    setSelectedBusbarId(null);
+    setSelectedDuctId(null);
+    setSelectedRailId(null);
+    setMultiSelection(EMPTY_CANVAS_SELECTION);
+    setInspectorOpen(true);
+  };
+
+  const handleMoveCable = (id: string, x: number, entrySide?: 'top' | 'bottom') => {
+    setProject((prev) => {
+      const target = (prev.cables || []).find((c) => c.id === id);
+      if (!target) return prev;
+      const clampedX = clampCablePosition(prev, x);
+      const nextSide = entrySide ?? target.entrySide;
+      if (clampedX === target.x && nextSide === target.entrySide) return prev;
+      return {
+        ...prev,
+        cables: (prev.cables || []).map((c) =>
+          c.id === id ? { ...c, x: clampedX, entrySide: nextSide } : c
+        ),
+      };
+    });
+  };
+
+  const handleUpdateCable = (id: string, patch: Partial<PanelCable>) => {
+    commitProjectChange((prev) => ({
+      ...prev,
+      cables: (prev.cables || []).map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    }));
+  };
+
+  const handleDeleteCable = (id: string) => {
+    commitProjectChange((prev) => ({
+      ...prev,
+      cables: (prev.cables || []).filter((c) => c.id !== id),
+      wires: prev.wires.filter((w) => w.fromId !== id && w.toId !== id),
+    }));
+    setSelectedCableId((cur) => (cur === id ? null : cur));
+  };
+
+  const handleAutoWireCable = (id: string) => {
+    commitProjectChange((prev) => {
+      const cable = (prev.cables || []).find((c) => c.id === id);
+      if (!cable) return prev;
+      const draft: PanelProject = {
+        ...prev,
+        busbars: prev.busbars.map((b) => ({ ...b })),
+        wires: prev.wires.filter((w) => w.fromId !== id && w.toId !== id),
+        cables: (prev.cables || []).map((c) => ({ ...c })),
+      };
+      const clonedCable = draft.cables!.find((c) => c.id === id)!;
+      autoWireCableToPanel(draft, clonedCable);
+      return draft;
+    });
+  };
+
+  const handleAutoRoute = () => {
+    let summaryMsg = '';
+    commitProjectChange((prev) => {
+      const outcome = autoRoutePanel(prev);
+      summaryMsg = outcome.summary;
+      return outcome.project;
+    });
+    if (summaryMsg) notifyAutoAction(summaryMsg);
+  };
+
+  const handleAutoFix = (issueId?: string) => {
+    let summaryMsg = '';
+    commitProjectChange((prev) => {
+      const outcome = autoFixPanel(prev, undefined, issueId ? { issueId } : undefined);
+      summaryMsg = outcome.summary;
+      return outcome.project;
+    });
+    if (summaryMsg) notifyAutoAction(summaryMsg);
+  };
+
   const selectedComponent = useMemo(
     () => project.components.find((c) => c.id === selectedComponentId) || null,
     [project.components, selectedComponentId]
@@ -1156,6 +1526,11 @@ export default function App() {
     [project.rails, selectedRailId]
   );
 
+  const selectedCable = useMemo(
+    () => (project.cables || []).find((c) => c.id === selectedCableId) || null,
+    [project.cables, selectedCableId]
+  );
+
   const loadTemplate = (tpl: PanelProject) => {
     setProject(normalizeProjectBounds(tpl));
     setHistoryPast([]);
@@ -1165,6 +1540,7 @@ export default function App() {
     setSelectedBusbarId(null);
     setSelectedDuctId(null);
     setSelectedRailId(null);
+    setSelectedCableId(null);
     setMultiSelection(EMPTY_CANVAS_SELECTION);
     setProjectMenuOpen(false);
     setChatWorkspaceNonce((n) => n + 1);
@@ -1501,6 +1877,19 @@ export default function App() {
             </button>
           </div>
         )}
+        {autoActionNotice && !boundaryWarning && (
+          <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-800 dark:bg-emerald-950/95 dark:border-emerald-500/50 dark:text-emerald-200 text-xs font-medium shadow-lg flex items-center gap-2 max-w-[90vw]">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <span className="truncate">{autoActionNotice}</span>
+            <button
+              type="button"
+              onClick={() => setAutoActionNotice(null)}
+              className="ml-1 text-emerald-600 hover:text-emerald-900 dark:hover:text-white font-bold"
+            >
+              ×
+            </button>
+          </div>
+        )}
         <LeftSidebar
           catalog={catalog}
           phases={project.settings.phases}
@@ -1525,11 +1914,14 @@ export default function App() {
           selectedBusbarId={selectedBusbarId}
           selectedDuctId={selectedDuctId}
           selectedRailId={selectedRailId}
+          selectedCableId={selectedCableId}
           multiSelection={multiSelection}
           showIkOverlay={showIkOverlay}
           showCoOverlay={showCoOverlay}
           diagnosticsOpen={diagnosticsOpen}
           onToggleDiagnostics={() => setDiagnosticsOpen((v) => !v)}
+          onAutoRoute={handleAutoRoute}
+          onAutoFix={handleAutoFix}
           onSelectComponent={(id) => {
             setSelectedComponentId(id);
             if (id) setInspectorOpen(true);
@@ -1550,6 +1942,10 @@ export default function App() {
             setSelectedRailId(id);
             if (id) setInspectorOpen(true);
           }}
+          onSelectCable={(id) => {
+            setSelectedCableId(id);
+            if (id) setInspectorOpen(true);
+          }}
           onSetMultiSelection={(nextSel) => {
             setMultiSelection(nextSel);
           }}
@@ -1561,6 +1957,7 @@ export default function App() {
           onResizeDuct={handleResizeDuct}
           onMoveRail={handleMoveRail}
           onResizeRail={handleResizeRail}
+          onMoveCable={handleMoveCable}
           onToggleBreaker={(id) => {
             commitProjectChange((prev) => ({
               ...prev,
@@ -1627,6 +2024,10 @@ export default function App() {
           selectedBusbar={selectedBusbar}
           selectedDuct={selectedDuct}
           selectedRail={selectedRail}
+          selectedCable={selectedCable}
+          selectedCableState={
+            selectedCable ? simulation.cableStates?.[selectedCable.id] || null : null
+          }
           multiSelection={multiSelection}
           inspectorOpen={inspectorOpen}
           onCloseInspector={() => setInspectorOpen(false)}
@@ -1636,6 +2037,7 @@ export default function App() {
             setSelectedBusbarId(null);
             setSelectedDuctId(null);
             setSelectedRailId(null);
+            setSelectedCableId(null);
             setMultiSelection(EMPTY_CANVAS_SELECTION);
           }}
           onUpdateSettings={(patch: Partial<PanelSettings>) => {
@@ -1838,6 +2240,21 @@ export default function App() {
           }}
           onUpdateRail={handleUpdateRail}
           onDeleteRail={handleDeleteRail}
+          onAddCable={handleAddCable}
+          onSelectCable={(id) => {
+            setSelectedCableId(id);
+            if (id) {
+              setSelectedComponentId(null);
+              setSelectedWireId(null);
+              setSelectedBusbarId(null);
+              setSelectedDuctId(null);
+              setSelectedRailId(null);
+              setInspectorOpen(true);
+            }
+          }}
+          onUpdateCable={handleUpdateCable}
+          onDeleteCable={handleDeleteCable}
+          onAutoWireCable={handleAutoWireCable}
         />
       </div>
 
@@ -1897,6 +2314,7 @@ export default function App() {
           setSelectedBusbarId(null);
           setSelectedDuctId(null);
           setSelectedRailId(null);
+          setSelectedCableId(null);
           setMultiSelection(EMPTY_CANVAS_SELECTION);
           setPendingPlaceItem(null);
           setWizardOpen(false);
@@ -1916,7 +2334,9 @@ export default function App() {
         aiModel={aiModel}
         currentProject={project}
         canUndo={historyPast.length > 0}
+        undoCount={historyPast.length}
         onUndo={handleUndo}
+        onUndoSteps={handleUndoSteps}
         onClose={() => setAiAgentOpen(false)}
         onApplyProject={(nextProj, summaryBanner) => {
           commitProjectChange(() => nextProj);
@@ -1925,6 +2345,7 @@ export default function App() {
           setSelectedBusbarId(null);
           setSelectedDuctId(null);
           setSelectedRailId(null);
+          setSelectedCableId(null);
           setMultiSelection(EMPTY_CANVAS_SELECTION);
           setCloudSyncBanner(summaryBanner);
           setTimeout(() => setCloudSyncBanner(null), 4000);
