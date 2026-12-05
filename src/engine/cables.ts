@@ -194,8 +194,39 @@ export function suggestGlandSize(cores: number, crossSectionMm2: number): string
   return 'M50';
 }
 
-export function getCableGlandWidthPx(cores: number): number {
-  return Math.max(52, Math.min(5, Math.max(1, cores)) * 16 + 16);
+export function getRecommendedFeederMm2(
+  comp?: Pick<PanelComponent, 'ratingA' | 'cableCrossSectionMm2' | 'poles' | 'catalogId' | 'series'>
+): number {
+  if (!comp) return 16;
+  const base = comp.cableCrossSectionMm2 || 0;
+  const isNsx250 =
+    comp.catalogId === 'cat-mcb-schneider-nsx250n' ||
+    comp.series?.includes('NSX250') ||
+    comp.series?.includes('NSX');
+  if (comp.ratingA >= 200 || (isNsx250 && comp.ratingA >= 160)) return Math.max(95, base);
+  if (comp.ratingA >= 150) return Math.max(70, base);
+  if (comp.ratingA >= 100) return Math.max(35, base);
+  if (comp.ratingA >= 63) return Math.max(16, base);
+  if (comp.ratingA >= 40) return Math.max(10, base);
+  if (comp.poles === '3P' || comp.poles === '4P') return Math.max(6, base);
+  return Math.max(10, base);
+}
+
+export function getFieldCableSheathWidthPx(
+  cable: Pick<PanelCable, 'cableType' | 'cores' | 'crossSectionMm2'>
+): number {
+  const mm2 = Math.max(0.75, cable.crossSectionMm2 || 2.5);
+  const cores = Math.max(1, Math.min(5, Math.round(cable.cores || 3)));
+  const spec = FIELD_CABLE_SPECS[cable.cableType] || FIELD_CABLE_SPECS.NYM;
+  // Scale so 2.5mm² stays ~10-11px while heavy 95-120mm² NYFGBY reaches ~56-64px (~5-6x standard)
+  const sizeBase = 4.5 + Math.pow(mm2, 0.56) * 3.55;
+  const coreBonus = (cores - 2) * 1.6;
+  const armorBonus = spec.armoured ? 4.8 : spec.type === 'N2XY' || spec.type === 'NYY' ? 2.5 : 0;
+  return Number(Math.max(9.5, Math.min(64, sizeBase + coreBonus + armorBonus)).toFixed(1));
+}
+
+export function getCableGlandWidthPx(cores: number, sheathW = 0): number {
+  return Math.max(52, Math.min(5, Math.max(1, cores)) * 16 + 16, sheathW > 0 ? Math.ceil(sheathW + 14) : 0);
 }
 
 export function getCableTerminalCoords(
@@ -234,7 +265,10 @@ export function findFreeCableX(
   );
 
   const isClear = (x: number, minGap: number) =>
-    existing.every((c) => Math.abs(c.x - x) >= minGap);
+    existing.every((c) => {
+      const heavyExtra = c.crossSectionMm2 >= 50 ? 22 : c.crossSectionMm2 >= 25 ? 10 : 0;
+      return Math.abs(c.x - x) >= minGap + heavyExtra;
+    });
 
   const usableSpan = Math.max(80, maxX - minX);
   const targetGap =
@@ -404,19 +438,25 @@ export function buildDefaultCable(
       : params.direction === 'in'
       ? 3
       : spec.defaultCoresOut);
-  const crossSectionMm2 =
-    params.crossSectionMm2 ??
-    (params.direction === 'in' ? (isThreePhase ? 16 : 10) : cores >= 4 ? 6 : 2.5);
-
   const explicitTarget = params.targetEntityId
     ? project.components.find((c) => c.id === params.targetEntityId)
     : undefined;
   const autoTarget =
     explicitTarget ||
-    (params.direction === 'out'
-      ? findBestTargetForCable(project, 'out', cores, params.phaseAssignment)
-      : undefined);
+    findBestTargetForCable(project, params.direction, cores, params.phaseAssignment);
   const resolvedTargetId = params.targetEntityId ?? autoTarget?.id;
+
+  const recommendedInMm2 =
+    params.direction === 'in'
+      ? autoTarget
+        ? getRecommendedFeederMm2(autoTarget)
+        : isThreePhase || cableType === 'NYFGBY'
+        ? 16
+        : 10
+      : cores >= 4
+      ? Math.max(6, autoTarget?.cableCrossSectionMm2 || 6)
+      : Math.max(2.5, autoTarget?.cableCrossSectionMm2 || 2.5);
+  const crossSectionMm2 = params.crossSectionMm2 ?? recommendedInMm2;
 
   // Field practitioner convention: incoming mains enter from BOTTOM; outgoing exits opposite the breaker's feed side
   const inferredOutSide: 'top' | 'bottom' =
@@ -504,6 +544,29 @@ export function autoWireCableToPanel(
   }
 
   if (cable.direction === 'in') {
+    if (
+      targetComp &&
+      cable.entrySide === 'bottom' &&
+      (targetComp.poles === '3P' || targetComp.poles === '4P') &&
+      (targetComp.type === 'MCB' ||
+        targetComp.type === 'ISOLATOR' ||
+        targetComp.type === 'ATS' ||
+        targetComp.type === 'RCD')
+    ) {
+      const topTermIds = new Set(
+        getTerminalsForComponent(targetComp)
+          .filter((t) => t.side === 'top')
+          .map((t) => t.id)
+      );
+      const hasConflictOnTop = project.wires.some(
+        (w) =>
+          (w.fromId === targetComp.id && topTermIds.has(w.fromTerminal)) ||
+          (w.toId === targetComp.id && topTermIds.has(w.toTerminal))
+      );
+      if (!hasConflictOnTop) {
+        targetComp.supplyDirection = 'bottom';
+      }
+    }
     const cores = getCableCoreTerminals(cable);
     const terms = targetComp ? getTerminalsForComponent(targetComp) : [];
     const inSide = targetComp?.supplyDirection === 'bottom' ? 'bottom' : 'top';

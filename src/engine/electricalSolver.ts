@@ -947,7 +947,14 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
         c.poles !== '3P' &&
         c.poles !== '4P'
     ).length;
-    if (has3pHardware && branchBreakerCount >= 2) {
+    const hasHeavy3pIncomer = activeComps.some(
+      (c) =>
+        (c.poles === '3P' || c.poles === '4P') &&
+        (c.ratingA >= 100 ||
+          c.catalogId === 'cat-mcb-schneider-nsx250n' ||
+          c.series?.includes('NSX'))
+    );
+    if (has3pHardware && (branchBreakerCount >= 2 || hasHeavy3pIncomer)) {
       const hasL1 = busbars.some((b) => b.kind === 'L1' || (b.kind === 'L' && b.label === 'L1'));
       const hasL2 = busbars.some((b) => b.kind === 'L2' || (b.kind === 'L' && b.label === 'L2'));
       const hasL3 = busbars.some((b) => b.kind === 'L3' || (b.kind === 'L' && b.label === 'L3'));
@@ -1112,7 +1119,7 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
         const ampProbe: PanelComponent = {
           ...targetComp,
           cableCrossSectionMm2: cbl.crossSectionMm2,
-          cableInstallMethod: cbl.installMethod === 'underground' ? 'conduit' : cbl.installMethod,
+          cableInstallMethod: cbl.installMethod === 'underground' ? 'tray' : cbl.installMethod,
         };
         const cblAmp = getCableMaxAmpacity(ampProbe, settings.ambientTempC, settings.groupingFactor);
         if (cblAmp > 0 && targetComp.ratingA > cblAmp) {

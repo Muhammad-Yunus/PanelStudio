@@ -40,6 +40,7 @@ import {
   clampCablePosition,
   findFreeCableX,
   getCableCoreTerminals,
+  getRecommendedFeederMm2,
   suggestGlandSize,
 } from './cables.ts';
 import { getTerminalsForComponent } from './electricalSolver.ts';
@@ -484,6 +485,62 @@ export function rerouteAllPanelWires(
     project.settings.maxPowerKw = (mainIncomer?.ratingA ?? 0) >= 160 ? 150 : 45;
   }
 
+  const isHeavy3pFeeder = (c?: PanelComponent | null): boolean =>
+    Boolean(
+      c &&
+        (c.poles === '3P' || c.poles === '4P') &&
+        (c.ratingA >= 100 ||
+          c.catalogId === 'cat-mcb-schneider-nsx250n' ||
+          c.series?.includes('NSX'))
+    );
+
+  // Field-practitioner convention: heavy 3P incomers / NSX250N take bottom NYFGBY input and output from top terminals to L1/L2/L3 busbars
+  const allExplicitTopInBottomOut =
+    inCablesAll.length > 0 &&
+    outCablesAll.length > 0 &&
+    inCablesAll.every((c) => c.entrySide === 'top') &&
+    outCablesAll.every((c) => c.entrySide === 'bottom');
+  if (
+    mainIncomer &&
+    (mainIncomer.poles === '3P' || mainIncomer.poles === '4P') &&
+    !allExplicitTopInBottomOut &&
+    (isHeavy3pFeeder(mainIncomer) || inCablesAll.some((c) => c.entrySide === 'bottom'))
+  ) {
+    mainIncomer.supplyDirection = 'bottom';
+  }
+
+  const feederMm2 = activeFeeder
+    ? getRecommendedFeederMm2(activeFeeder)
+    : has3pEquip
+    ? 16
+    : 10;
+
+  // Upgrade undersized incoming cable targeting a heavy 3P incomer (e.g., 16mm² -> 95mm² NYFGBY for NSX250N)
+  for (const inCbl of inCablesAll) {
+    if (!inCbl.targetEntityId && mainIncomer) {
+      inCbl.targetEntityId = mainIncomer.id;
+    }
+    const targetedIncomer =
+      components.find((c) => c.id === inCbl.targetEntityId) || mainIncomer;
+    if (
+      targetedIncomer &&
+      isHeavy3pFeeder(targetedIncomer) &&
+      inCbl.crossSectionMm2 < getRecommendedFeederMm2(targetedIncomer)
+    ) {
+      const targetMm2 = getRecommendedFeederMm2(targetedIncomer);
+      inCbl.crossSectionMm2 = targetMm2;
+      inCbl.glandSize = suggestGlandSize(inCbl.cores, targetMm2);
+    }
+    if (
+      targetedIncomer &&
+      targetedIncomer.supplyDirection === 'bottom' &&
+      inCbl.direction === 'in' &&
+      !allExplicitTopInBottomOut
+    ) {
+      inCbl.entrySide = 'bottom';
+    }
+  }
+
   const ensureIn = options?.ensureCablesIn ?? options?.ensureCables ?? false;
   const ensureOut = options?.ensureCablesOut ?? options?.ensureCables ?? false;
 
@@ -492,7 +549,7 @@ export function rerouteAllPanelWires(
       direction: 'in',
       cableType: has3pEquip ? 'NYFGBY' : 'NYM',
       cores: has3pEquip ? 5 : 3,
-      crossSectionMm2: has3pEquip ? 16 : 10,
+      crossSectionMm2: feederMm2,
       entrySide: 'bottom',
       phaseAssignment: has3pEquip ? '3P' : 'L1',
       targetEntityId: mainIncomer?.id,
@@ -508,20 +565,23 @@ export function rerouteAllPanelWires(
   const meter1pList = components.filter((c) => c.type === 'METER' && c.poles !== '3P' && c.poles !== '4P');
 
   if (rcd && activeFeeder) {
+    const rcdFeedMm2 = Math.max(feederMm2, getRecommendedFeederMm2(rcd));
     for (const ph of ['L1', 'L2', 'L3'] as const) {
       const fOut = getPowerOut(activeFeeder, ph);
       const rIn = getPowerIn(rcd, ph);
-      if (fOut && rIn) addWire(activeFeeder.id, fOut.id, rcd.id, rIn.id, ph, 6);
+      if (fOut && rIn) addWire(activeFeeder.id, fOut.id, rcd.id, rIn.id, ph, rcdFeedMm2);
     }
     const rcdInN = getPowerIn(rcd, 'N');
-    if (rcdInN) addWire(nBus.id, 'pin-0', rcd.id, rcdInN.id, 'N', 6);
+    if (rcdInN) addWire(nBus.id, 'pin-0', rcd.id, rcdInN.id, 'N', rcdFeedMm2);
     rcd.sourceId = activeFeeder.id;
     activeFeeder = rcd;
   }
 
+  const activeOutMm2 = activeFeeder ? getRecommendedFeederMm2(activeFeeder) : feederMm2;
+
   if (activeFeeder) {
     const feederN = getPowerOut(activeFeeder, 'N');
-    if (feederN) addWire(activeFeeder.id, feederN.id, nBus.id, 'pin-0', 'N', 6);
+    if (feederN) addWire(activeFeeder.id, feederN.id, nBus.id, 'pin-0', 'N', activeOutMm2);
   }
 
   // Branch breakers downstream of activeFeeder (or all breakers when panel consists solely of uniform branch MCBs)
@@ -537,6 +597,7 @@ export function rerouteAllPanelWires(
   const shouldUsePhaseBusbars =
     (has3pEquip &&
       (options?.usePhaseBusbars ||
+        isHeavy3pFeeder(mainIncomer) ||
         branchBreakers.length >= 2 ||
         project.busbars.some((b) => b.kind === 'L1' || b.kind === 'L2' || b.kind === 'L3'))) ||
     allUniformBranchMcbs;
@@ -557,19 +618,19 @@ export function rerouteAllPanelWires(
       ? ensureBusbar(project, 'L3', 'L3', 'gray', l3BusId)
       : project.busbars.find((b) => b.kind === 'L3' || (b.kind === 'L' && b.label === 'L3'));
 
-  // Feed downstream L1/L2/L3 distribution busbars from activeFeeder's OUTPUT terminals
+  // Feed downstream L1/L2/L3 distribution busbars from activeFeeder's TOP/OUTPUT terminals at full feeder cross-section
   if (activeFeeder) {
     if (l1Bus) {
       const f1 = getPowerOut(activeFeeder, 'L1');
-      if (f1) addWire(activeFeeder.id, f1.id, l1Bus.id, 'pin-0', 'L1', 6);
+      if (f1) addWire(activeFeeder.id, f1.id, l1Bus.id, 'pin-0', 'L1', activeOutMm2);
     }
     if (l2Bus) {
       const f2 = getPowerOut(activeFeeder, 'L2');
-      if (f2) addWire(activeFeeder.id, f2.id, l2Bus.id, 'pin-0', 'L2', 6);
+      if (f2) addWire(activeFeeder.id, f2.id, l2Bus.id, 'pin-0', 'L2', activeOutMm2);
     }
     if (l3Bus) {
       const f3 = getPowerOut(activeFeeder, 'L3');
-      if (f3) addWire(activeFeeder.id, f3.id, l3Bus.id, 'pin-0', 'L3', 6);
+      if (f3) addWire(activeFeeder.id, f3.id, l3Bus.id, 'pin-0', 'L3', activeOutMm2);
     }
   }
 
@@ -584,15 +645,15 @@ export function rerouteAllPanelWires(
     const f3 = getPowerOut(activeFeeder, 'L3');
     if (l1) {
       if (l1Bus) addWire(l1Bus.id, 'pin-0', meter3p.id, l1.id, 'L1', 6);
-      else if (f1) addWire(activeFeeder.id, f1.id, meter3p.id, l1.id, 'L1', 6);
+      else if (f1) addWire(activeFeeder.id, f1.id, meter3p.id, l1.id, 'L1', activeOutMm2);
     }
     if (l2) {
       if (l2Bus) addWire(l2Bus.id, 'pin-0', meter3p.id, l2.id, 'L2', 6);
-      else if (f2) addWire(activeFeeder.id, f2.id, meter3p.id, l2.id, 'L2', 6);
+      else if (f2) addWire(activeFeeder.id, f2.id, meter3p.id, l2.id, 'L2', activeOutMm2);
     }
     if (l3) {
       if (l3Bus) addWire(l3Bus.id, 'pin-0', meter3p.id, l3.id, 'L3', 6);
-      else if (f3) addWire(activeFeeder.id, f3.id, meter3p.id, l3.id, 'L3', 6);
+      else if (f3) addWire(activeFeeder.id, f3.id, meter3p.id, l3.id, 'L3', activeOutMm2);
     }
     if (vn) addWire(nBus.id, 'pin-0', meter3p.id, vn.id, 'N', 4);
   }
@@ -2233,6 +2294,14 @@ export function applyAiPanelActions(
             isOn: true,
             tripped: false,
           };
+          if (
+            (cat.defaultPoles === '3P' || cat.defaultPoles === '4P') &&
+            (cat.defaultRatingA >= 100 ||
+              cat.id === 'cat-mcb-schneider-nsx250n' ||
+              cat.series?.includes('NSX'))
+          ) {
+            newCompTemplate.supplyDirection = 'bottom';
+          }
 
           if (pos === null && catHeight > LAYOUT_DEVICE_HEIGHT) {
             const horzSmart = findSmartSlotForComponent(

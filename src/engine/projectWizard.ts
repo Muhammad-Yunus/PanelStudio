@@ -22,7 +22,7 @@ import {
   rerouteAllPanelWires,
 } from './aiPanelActions.ts';
 import { buildAutoDuctsForRails, computeVerticalRailPositions } from './autoRelayout.ts';
-import { buildDefaultCable, findBestTargetForCable } from './cables.ts';
+import { buildDefaultCable, findBestTargetForCable, getRecommendedFeederMm2 } from './cables.ts';
 import { getTerminalsForComponent } from './electricalSolver.ts';
 import { connectWireRespectingBranchLimit } from './smartWiring.ts';
 import type {
@@ -451,7 +451,14 @@ export function generateWizardWithReport(
       rcdSensitivityMa: item.defaultRcdMa,
       rcdType: item.defaultRcdMa ? 'A' : undefined,
       zone,
-      supplyDirection: item.type === 'DC_PSU' ? 'bottom' : 'top',
+      supplyDirection:
+        item.type === 'DC_PSU' ||
+        ((item.defaultPoles === '3P' || item.defaultPoles === '4P') &&
+          (item.defaultRatingA >= 100 ||
+            item.id === 'cat-mcb-schneider-nsx250n' ||
+            item.series?.includes('NSX')))
+          ? 'bottom'
+          : 'top',
       sourceId: null,
       sourceRole: isAuto || item.type === 'DC_PSU' ? '24V_PSU' : 'Grid',
       loadKw: item.defaultLoadKw,
@@ -698,13 +705,19 @@ export function generateWizardWithReport(
   const cables: PanelCable[] = [];
   draftProject.cables = cables;
 
+  const incomerFeederMm2 = mainIncomerCandidate
+    ? getRecommendedFeederMm2(mainIncomerCandidate)
+    : effectivePhases === 3
+    ? 16
+    : 10;
+
   for (const inCat of cableInItems) {
     const isArmoured = inCat.id.includes('nyfgby');
     const cbl = buildDefaultCable(draftProject, {
       direction: 'in',
       cableType: isArmoured || effectivePhases === 3 ? 'NYFGBY' : 'NYM',
       cores: effectivePhases === 3 ? 5 : 3,
-      crossSectionMm2: effectivePhases === 3 ? 16 : 10,
+      crossSectionMm2: incomerFeederMm2,
       entrySide: 'bottom',
       phaseAssignment: effectivePhases === 3 ? '3P' : 'L1',
       targetEntityId: mainIncomerCandidate?.id,

@@ -883,14 +883,21 @@ export default function App() {
           : item.category === 'AUTOMATION'
           ? 'PLC Control'
           : 'Living Room',
-      supplyDirection: 'top',
+      supplyDirection:
+        item.type === 'DC_PSU' ||
+        ((item.defaultPoles === '3P' || item.defaultPoles === '4P') &&
+          (item.defaultRatingA >= 100 ||
+            item.id === 'cat-mcb-schneider-nsx250n' ||
+            item.series?.includes('NSX')))
+          ? 'bottom'
+          : 'top',
       sourceId: project.components[0]?.id ?? null,
       sourceRole: item.category === 'AUTOMATION' ? '24V_PSU' : 'Grid',
       loadKw: item.defaultLoadKw,
       cableCrossSectionMm2: item.defaultCableMm2,
       cableConductors: item.defaultCableConductors,
       cableLengthM: 10,
-      cableInstallMethod: 'in_wall',
+      cableInstallMethod: item.defaultCableMm2 >= 35 ? 'tray' : 'in_wall',
       criticalCircuit: false,
       isOn: true,
       tripped: false,

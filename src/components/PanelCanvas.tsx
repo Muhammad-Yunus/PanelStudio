@@ -25,6 +25,7 @@ import {
   getCableCoreTerminals,
   getCableGlandWidthPx,
   getCableTerminalCoords,
+  getFieldCableSheathWidthPx,
 } from '../engine/cables.ts';
 import { getBusbarKindSpec } from '../engine/smartWiring.ts';
 import { isIssueAutoFixable } from '../engine/panelAutoFix.ts';
@@ -109,6 +110,22 @@ const WIRE_COLORS: Record<WireType, string> = {
   DC0: '#334155',
   SIGNAL: '#F59E0B',
 };
+
+function getWireStrokeWidth(mm2?: number): number {
+  const a = mm2 ?? 2.5;
+  if (a <= 0.75) return 1.75;
+  if (a <= 1.5) return 2.0;
+  if (a <= 2.5) return 2.1;
+  if (a <= 4) return 2.8;
+  if (a <= 6) return 3.6;
+  if (a <= 10) return 4.9;
+  if (a <= 16) return 6.4;
+  if (a <= 25) return 8.2;
+  if (a <= 35) return 9.8;
+  if (a <= 50) return 11.2;
+  if (a <= 70) return 12.1;
+  return 12.6; // 95-120mm² main feeder = 6x standard 2.1px wire
+}
 
 interface EndpointCoord {
   x: number;
@@ -3075,61 +3092,84 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
             })}
 
             {/* ================= WIRES (ROUTED THROUGH 3.5CM DUCTING & TERMINAL SLOTS) ================= */}
-            {project.wires.map((wire, idx) => {
-              const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
-              const p2 = getTerminalCoords(project, wire.toId, wire.toTerminal);
-              if (!p1 || !p2) return null;
-              const pathD = buildRoundedOrthogonalPath(p1, p2, idx, ducts, panelBounds, componentRects);
-              const isSelected = selectedWireId === wire.id;
-              const isEnergized = simulation.energizedWireIds[wire.id];
-              const isFaulted = simulation.faultedWireIds[wire.id];
-              const baseColor = isFaulted ? '#EF4444' : WIRE_COLORS[wire.wireType] || '#3B82F6';
+            {project.wires
+              .map((wire, idx) => ({ wire, idx }))
+              .sort(
+                (a, b) =>
+                  (b.wire.crossSectionMm2 ?? 2.5) - (a.wire.crossSectionMm2 ?? 2.5) ||
+                  a.idx - b.idx
+              )
+              .map(({ wire, idx }) => {
+                const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
+                const p2 = getTerminalCoords(project, wire.toId, wire.toTerminal);
+                if (!p1 || !p2) return null;
+                const pathD = buildRoundedOrthogonalPath(p1, p2, idx, ducts, panelBounds, componentRects);
+                const isSelected = selectedWireId === wire.id;
+                const isEnergized = simulation.energizedWireIds[wire.id];
+                const isFaulted = simulation.faultedWireIds[wire.id];
+                const baseColor = isFaulted ? '#EF4444' : WIRE_COLORS[wire.wireType] || '#3B82F6';
+                const wireBaseW = getWireStrokeWidth(wire.crossSectionMm2);
+                const strokeW = isSelected ? wireBaseW + 1.2 : wireBaseW;
 
-              return (
-                <g
-                  key={wire.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectWire(wire.id);
-                    onSelectComponent(null);
-                    onSelectBusbar(null);
-                    onSelectDuct(null);
-                    onSelectRail(null);
-                    onSelectCable(null);
-                  }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteWire(wire.id);
-                  }}
-                  className="cursor-pointer"
-                >
-                  <path d={pathD} fill="none" stroke="transparent" strokeWidth={12} />
-                  {/* Subtle physical depth shadow inside duct */}
-                  <path d={pathD} fill="none" stroke="rgba(15,23,42,0.14)" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round" />
-                  {isSelected && (
-                    <path d={pathD} fill="none" stroke="#4F6BED" strokeWidth={6} strokeLinecap="round" opacity={0.35} />
-                  )}
-                  {isEnergized && !isFaulted && (
+                return (
+                  <g
+                    key={wire.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectWire(wire.id);
+                      onSelectComponent(null);
+                      onSelectBusbar(null);
+                      onSelectDuct(null);
+                      onSelectRail(null);
+                      onSelectCable(null);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteWire(wire.id);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <path d={pathD} fill="none" stroke="transparent" strokeWidth={Math.max(12, strokeW + 8)} />
+                    {/* Subtle physical depth shadow inside duct */}
+                    <path
+                      d={pathD}
+                      fill="none"
+                      stroke="rgba(15,23,42,0.16)"
+                      strokeWidth={strokeW + 1.4}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {isSelected && (
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke="#4F6BED"
+                        strokeWidth={strokeW + 4.4}
+                        strokeLinecap="round"
+                        opacity={0.35}
+                      />
+                    )}
+                    {isEnergized && !isFaulted && (
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke={baseColor}
+                        strokeWidth={strokeW + 3.0}
+                        strokeLinecap="round"
+                        opacity={0.22}
+                      />
+                    )}
                     <path
                       d={pathD}
                       fill="none"
                       stroke={baseColor}
-                      strokeWidth={4.5}
+                      strokeWidth={strokeW}
                       strokeLinecap="round"
-                      opacity={0.22}
+                      strokeLinejoin="round"
                     />
-                  )}
-                  <path
-                    d={pathD}
-                    fill="none"
-                    stroke={baseColor}
-                    strokeWidth={isSelected ? 3 : 2.1}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </g>
-              );
-            })}
+                  </g>
+                );
+              })}
 
             {/* Translucent snap-on PVC duct cover layer when Covered mode is active */}
             {ductCoverTranslucent && ductRenderGeoms.length > 0 && (
@@ -3510,13 +3550,14 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
             {(project.cables || []).map((cable: PanelCable) => {
               const cores = getCableCoreTerminals(cable);
               const spec = FIELD_CABLE_SPECS[cable.cableType] || FIELD_CABLE_SPECS.NYM;
-              const glandW = getCableGlandWidthPx(cores.length);
-              const sheathW = Math.min(20, Math.max(10, cores.length * 2.4 + 6));
+              const sheathW = getFieldCableSheathWidthPx(cable);
+              const glandW = getCableGlandWidthPx(cores.length, sheathW);
+              const coreStrokeW = Math.max(2.1, Math.min(11.5, getWireStrokeWidth(cable.crossSectionMm2)));
               const isTop = cable.entrySide === 'top';
               const isIn = cable.direction === 'in';
               const wallY = isTop ? panelBounds.y : panelBounds.bottom;
               const badgeStagger = cableStaggerMap.get(cable.id) ?? 0;
-              const tailExt = 82 + badgeStagger * 26;
+              const tailExt = (sheathW >= 32 ? 96 : 82) + badgeStagger * 26;
               const sweepDx = isIn ? -34 : 34;
               const outerEndX = cable.x + sweepDx;
               const outerEndY = isTop ? wallY - tailExt : wallY + tailExt;
@@ -3528,10 +3569,13 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               const outerCableD = `M ${outerEndX} ${outerEndY} C ${ctrl1X} ${ctrl1Y}, ${ctrl2X} ${ctrl2Y}, ${cable.x} ${glandMouthY}`;
               const armorCollarY1 = isTop ? wallY - 22 : wallY + 13;
               const armorCollarH = 9;
+              const armorTickCount = Math.max(4, Math.floor((sheathW - 4) / 4));
+              const armorTickStep = (sheathW - 6) / Math.max(1, armorTickCount - 1);
               const midLabelPt = {
-                x: cable.x + (isIn ? -16 : 16),
-                y: isTop ? wallY - (52 + badgeStagger * 10) : wallY + (54 + badgeStagger * 10),
+                x: cable.x + sweepDx * 0.46,
+                y: isTop ? wallY - (tailExt * 0.56 + badgeStagger * 6) : wallY + (tailExt * 0.56 + badgeStagger * 6),
               };
+              const collarW = Math.max(24, Math.min(48, Math.max(cable.label.length * 4.8 + 10, sheathW * 0.65)));
               const isSelected = selectedCableId === cable.id;
               const cableSim = simulation.cableStates?.[cable.id];
               const isEnergized = Boolean(cableSim?.energized);
@@ -3655,12 +3699,12 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                         stroke="#475569"
                         strokeWidth={0.9}
                       />
-                      {Array.from({ length: 4 }).map((_, aIdx) => (
+                      {Array.from({ length: armorTickCount }).map((_, aIdx) => (
                         <line
                           key={aIdx}
-                          x1={cable.x - sheathW / 2 + 2 + aIdx * 3.5}
+                          x1={cable.x - sheathW / 2 + 2 + aIdx * armorTickStep}
                           y1={armorCollarY1 + 1}
-                          x2={cable.x - sheathW / 2 + 4 + aIdx * 3.5}
+                          x2={cable.x - sheathW / 2 + 4 + aIdx * armorTickStep}
                           y2={armorCollarY1 + armorCollarH - 1}
                           stroke="#475569"
                           strokeWidth={1}
@@ -3687,10 +3731,10 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                   {/* Wrap-around yellow/white heat-shrink cable ID collar */}
                   <g transform={`translate(${midLabelPt.x}, ${midLabelPt.y})`}>
                     <rect
-                      x={-11}
-                      y={-5}
-                      width={22}
-                      height={10}
+                      x={-collarW / 2}
+                      y={-5.5}
+                      width={collarW}
+                      height={11}
                       rx={2}
                       fill={isIn ? '#FEF08A' : '#E0F2FE'}
                       stroke={isIn ? '#CA8A04' : '#0284C7'}
@@ -3813,8 +3857,13 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                     const tState = cableSim?.terminals[core.id];
                     const hasVoltage = Boolean(tState && tState.voltageV > 0);
                     const labelY = isTop ? coord.y + 13 : coord.y - 9;
-                    const originX = cable.x + (cIdx - (cores.length - 1) / 2) * 2.1;
+                    const coreSpreadStep = Math.max(
+                      2.1,
+                      Math.min(10.5, (sheathW - 8) / Math.max(1, cores.length))
+                    );
+                    const originX = cable.x + (cIdx - (cores.length - 1) / 2) * coreSpreadStep;
                     const originY = wallY + (isTop ? 5 : -5);
+                    const ferruleR = cable.crossSectionMm2 >= 35 ? 7 : 6;
 
                     return (
                       <g
@@ -3829,14 +3878,14 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                           d={`M ${originX} ${originY} C ${originX} ${coord.y - (isTop ? 9 : -9)}, ${coord.x} ${originY + (isTop ? 7 : -7)}, ${coord.x} ${coord.y}`}
                           fill="none"
                           stroke={core.insulationHex}
-                          strokeWidth={2.7}
+                          strokeWidth={coreStrokeW}
                           strokeLinecap="round"
                         />
                         {hasVoltage && (
                           <circle
                             cx={coord.x}
                             cy={coord.y}
-                            r={9}
+                            r={ferruleR + 3}
                             fill={core.insulationHex}
                             opacity={0.2}
                           />
@@ -3844,7 +3893,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                         <circle
                           cx={coord.x}
                           cy={coord.y}
-                          r={6}
+                          r={ferruleR}
                           fill="#F8FAFC"
                           stroke={
                             start
@@ -3855,7 +3904,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                           }
                           strokeWidth={start || hovered ? 2.2 : 1.7}
                         />
-                        <circle cx={coord.x} cy={coord.y} r={2.2} fill={core.insulationHex} />
+                        <circle cx={coord.x} cy={coord.y} r={cable.crossSectionMm2 >= 35 ? 3.2 : 2.2} fill={core.insulationHex} />
                         <text
                           x={coord.x}
                           y={labelY}

@@ -16,7 +16,7 @@ import {
   rerouteAllPanelWires,
 } from './aiPanelActions.ts';
 import { buildAutoDuctsForRails, findOptimalPanelDimensions } from './autoRelayout.ts';
-import { autoWireCableToPanel, suggestGlandSize } from './cables.ts';
+import { autoWireCableToPanel, getRecommendedFeederMm2, suggestGlandSize } from './cables.ts';
 import {
   getCableMaxAmpacity,
   getTerminalsForComponent,
@@ -152,6 +152,14 @@ function connectMissingBusbarsInPanel(project: PanelProject, actionsTaken: strin
   }
 
   const incomer = findPrimaryIncomer(project);
+  const incomerFeederMm2 = incomer ? getRecommendedFeederMm2(incomer) : 6;
+  const isHeavy3pIncomer = Boolean(
+    incomer &&
+      (incomer.poles === '3P' || incomer.poles === '4P') &&
+      (incomer.ratingA >= 100 ||
+        incomer.catalogId === 'cat-mcb-schneider-nsx250n' ||
+        incomer.series?.includes('NSX'))
+  );
   const addWire = (
     fromId: string,
     fromTerminal: string,
@@ -181,7 +189,7 @@ function connectMissingBusbarsInPanel(project: PanelProject, actionsTaken: strin
         (t) => t.side === outSide && t.role === 'N'
       );
       if (outN) {
-        addWire(incomer.id, outN.id, nBus.id, 'pin-0', 'N', 6);
+        addWire(incomer.id, outN.id, nBus.id, 'pin-0', 'N', incomerFeederMm2);
       }
     }
   }
@@ -211,7 +219,7 @@ function connectMissingBusbarsInPanel(project: PanelProject, actionsTaken: strin
       c.poles !== '3P' &&
       c.poles !== '4P'
   );
-  if (has3pHardware && branchBreakers.length >= 2) {
+  if (has3pHardware && (branchBreakers.length >= 2 || isHeavy3pIncomer)) {
     const phaseSpecs: Array<{
       kind: 'L1' | 'L2' | 'L3';
       label: 'L1' | 'L2' | 'L3';
@@ -240,7 +248,26 @@ function connectMissingBusbarsInPanel(project: PanelProject, actionsTaken: strin
             (t) => t.side === outSide && t.role === ps.kind
           );
           if (outPh) {
-            addWire(incomer.id, outPh.id, created.id, 'pin-0', ps.kind, 6);
+            addWire(incomer.id, outPh.id, created.id, 'pin-0', ps.kind, incomerFeederMm2);
+          }
+        }
+      } else if (incomer) {
+        const hasFeed = project.wires.some(
+          (w) =>
+            w.wireType === ps.kind &&
+            ((w.fromId === incomer.id && w.toId === existing.id) ||
+              (w.toId === incomer.id && w.fromId === existing.id))
+        );
+        if (hasFeed) {
+          for (const w of project.wires) {
+            if (
+              w.wireType === ps.kind &&
+              ((w.fromId === incomer.id && w.toId === existing.id) ||
+                (w.toId === incomer.id && w.fromId === existing.id)) &&
+              w.crossSectionMm2 < incomerFeederMm2
+            ) {
+              w.crossSectionMm2 = incomerFeederMm2;
+            }
           }
         }
       }
