@@ -4,6 +4,7 @@ import {
   findOptimalNewBusbarPlacement,
   getActivePanelBounds,
   getCatalogItemHeightPx,
+  getDoorPanelDefaultPosition,
   getRailHeightForComponents,
   isPanelDoorMounted,
   LAYOUT_DEVICE_HEIGHT,
@@ -352,11 +353,7 @@ export function generateWizardWithReport(
     const compName = totalSame > 1 ? `${item.name} #${countNum}` : item.name;
 
     if (item.defaultMountType === 'panel_door') {
-      const cols = Math.max(1, Math.floor((bounds.w - 40) / 62));
-      const col = doorIdx % cols;
-      const row = Math.floor(doorIdx / cols);
-      const doorX = Math.max(bounds.x + 8, Math.round(bounds.right - 68 - col * 62));
-      const doorY = Math.round(bounds.y + 10 + row * 62);
+      const doorPos = getDoorPanelDefaultPosition(bounds, doorIdx);
       doorIdx += 1;
 
       components.push({
@@ -369,8 +366,8 @@ export function generateWizardWithReport(
         railId: rails[0]?.id || 'rail-1',
         positionMod: 0,
         mountType: 'panel_door',
-        mountX: doorX,
-        mountY: doorY,
+        mountX: doorPos.x,
+        mountY: doorPos.y,
         modules: item.defaultModules,
         heightPx: item.defaultHeightPx ?? 54,
         poles: item.defaultPoles,

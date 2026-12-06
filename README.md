@@ -19,32 +19,44 @@
 ## 📸 Interface Showcase
 
 <p align="center">
-  <img src="docs/Screenshot%202026-12-05%20232347.png" alt="Panel Studio — Main 3-Phase Distribution Canvas (Schneider NSX250N 3P + Acti9 iC60N + L1/L2/L3 Busbars + 3.5cm Slotted Ducting)" width="100%" />
+  <img src="docs/main-3phase-panel.png" alt="Panel Studio — Main 3-Phase Distribution Canvas (Schneider NSX250N 3P + Power Meter iEM3255 3P + MEAN WELL NDR-240-24 + MOXA MGate MB3170 + L1/L2/L3 Busbars + 3.5cm Slotted Ducting)" width="100%" />
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
+      <img src="docs/plc-automation-panel.png" alt="PLC Automation, Contactors & Field Cable Routing (Mitsubishi FX5U-16MR/ES + CHINT Contactors + Acti9 MCBs)" width="100%" />
+      <br />
+      <sub><strong>1. PLC Automation &amp; Field Cable Routing</strong> — Mitsubishi FX5U PLC, CHINT contactors, Top/Bottom Cable In/Out &amp; NYM gland inspector</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/din-rail-inspector.png" alt="Panel Import, Multi-Rail Sizing & Interactive 35mm DIN Rail Inspector" width="100%" />
+      <br />
+      <sub><strong>2. Panel Import &amp; DIN Rail Inspector</strong> — Export/import <code>.panel.json</code> designs, resize 35mm DIN rails &amp; manage multi-branch feeders</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <img src="docs/wizard-enclosure.png" alt="Project Creation Wizard — Enclosure & Supply Setup" width="100%" />
       <br />
-      <sub><strong>1. Enclosure & Supply Wizard</strong> — Enclosure presets (300×400mm to 800×560mm), 1ph/3ph grid & auto-ducting config</sub>
+      <sub><strong>3. Enclosure &amp; Supply Wizard</strong> — Enclosure presets (300×400mm to 800×560mm), 1ph/3ph grid &amp; auto-ducting config</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/wizard-components.png" alt="Project Creation Wizard — Component Picker & Auto-Placement Preview" width="100%" />
       <br />
-      <sub><strong>2. Multi-Brand Catalog & Auto-Placement</strong> — Live DIN-module fitting preview & field gland cable estimation</sub>
+      <sub><strong>4. Multi-Brand Catalog &amp; Auto-Placement</strong> — Live DIN-module fitting preview &amp; field gland cable estimation</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/ai-panel-agent.png" alt="AI Panel Agent — Automated Routing, Top Cable Out & Undo History" width="100%" />
       <br />
-      <sub><strong>3. AI Panel Agent & Session Undo</strong> — Natural-language enclosure resizing, branch cable-out wiring & multi-step undo</sub>
+      <sub><strong>5. AI Panel Agent &amp; Session Undo</strong> — Natural-language enclosure resizing, branch cable-out wiring &amp; multi-step undo</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/export-bom-schedule.png" alt="Print Specification, BOM & Field Cables Schedule Export" width="100%" />
       <br />
-      <sub><strong>4. Printable BOM & Cable Schedule</strong> — Equipment spec sheet, DIN rail labels, CSV/JSON export & Cable In/Out schedule</sub>
+      <sub><strong>6. Printable BOM &amp; Cable Schedule</strong> — Equipment spec sheet, DIN rail labels, CSV/JSON export &amp; Cable In/Out schedule</sub>
     </td>
   </tr>
 </table>

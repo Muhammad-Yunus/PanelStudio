@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Sparkles, Trash2, X } from 'lucide-react';
 import { BRAND_META } from '../data/catalog.ts';
 import {
+  clampDoorMountedPosition,
   computeMinRequiredPanelMm,
   getActivePanelBounds,
+  getDoorMountedComponentPosition,
   getPanelDimensionsMm,
   getRailHeightForComponents,
   getRailWidthLimits,
@@ -20,6 +22,8 @@ import { findOptimalPanelDimensions } from '../engine/autoRelayout.ts';
 import {
   BUSBAR_KIND_OPTIONS,
   getBusbarKindSpec,
+  isDoorExternalWire,
+  isExternalWire,
   normalizeBusbarKind,
 } from '../engine/smartWiring.ts';
 import {
@@ -241,14 +245,24 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       )}
 
       {/* ================= WIRE INSPECTOR ================= */}
-      {!showMultiInspector && selectedWire && !selectedComponent && (
+      {!showMultiInspector && selectedWire && !selectedComponent && (() => {
+        const wireIsDoorExt = isDoorExternalWire(project, selectedWire);
+        const wireIsExt = isExternalWire(project, selectedWire);
+        return (
         <>
           <div className="px-3.5 py-2.5 border-b border-[#DFE7F2] dark:border-slate-800/80 flex items-center justify-between">
-            <div>
-              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                Conductor Wire
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {wireIsExt ? 'External Wire' : 'Conductor Wire'}
+                </span>
+                {wireIsExt && (
+                  <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-500/40">
+                    {wireIsDoorExt ? 'Panel Door Harness' : 'Field Cable'}
+                  </span>
+                )}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular mt-0.5">
                 {selectedWire.wireType} · {selectedWire.crossSectionMm2}mm²
               </div>
             </div>
@@ -302,6 +316,55 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </select>
               </label>
             </div>
+            {(() => {
+              const useNearestDuct =
+                selectedWire.routeToNearestDuct ?? project.settings.routeToNearestDucting !== false;
+              const bendCount = selectedWire.waypoints?.length ?? 0;
+              return (
+                <div className="space-y-2 pt-1 border-t border-[#DFE7F2] dark:border-slate-800/80">
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-[#D9E3F0] dark:border-slate-800 bg-white/80 dark:bg-[#131C2E]/80 cursor-pointer hover:border-indigo-300 dark:hover:border-blue-500/40 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={useNearestDuct}
+                      onChange={(e) =>
+                        onUpdateWire(selectedWire.id, { routeToNearestDuct: e.target.checked })
+                      }
+                      className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 cursor-pointer"
+                    />
+                    <span className="min-w-0">
+                      <span className="text-[11.5px] font-medium text-slate-800 dark:text-slate-100 block leading-tight">
+                        Should be routing to nearest ducting
+                      </span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5 leading-snug">
+                        {wireIsDoorExt
+                          ? useNearestDuct
+                            ? 'Auto-routes through enclosure door-harness grommet to exterior Panel Door.'
+                            : 'Free external door-harness routing: drag bend handles freely outside or inside panel.'
+                          : useNearestDuct
+                          ? 'Auto-snaps wire into the nearest 3.5cm ducting channel.'
+                          : 'Free routing active: drag bend handles on canvas without duct snapping.'}
+                      </span>
+                    </span>
+                  </label>
+                  {!useNearestDuct && (
+                    <div className="flex items-center justify-between gap-2 px-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                      <span className="font-mono-tabular">
+                        {bendCount > 0 ? `${bendCount} custom bend${bendCount > 1 ? 's' : ''}` : 'Direct free route'}
+                      </span>
+                      {bendCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateWire(selectedWire.id, { waypoints: [] })}
+                          className="text-indigo-600 hover:text-indigo-800 dark:text-blue-400 dark:hover:text-blue-300 font-medium underline underline-offset-2"
+                        >
+                          Reset bends
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <button
               type="button"
               onClick={() => onDeleteWire(selectedWire.id)}
@@ -312,7 +375,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </button>
           </div>
         </>
-      )}
+        );
+      })()}
 
       {/* ================= BUSBAR INSPECTOR ================= */}
       {!showMultiInspector && selectedBusbar && !selectedComponent && !selectedWire && (() => {
@@ -764,7 +828,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
                 <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-tabular">
                   {selectedComponent.mountType === 'panel_door' || selectedComponent.type === 'INDICATOR'
-                    ? `Panel Door Ø22mm · ${selectedComponent.poles}`
+                    ? `Panel Door (External) Ø22mm · ${selectedComponent.poles}`
                     : selectedComponent.mountType === 'backplate'
                     ? `Backplate Bolted · ${selectedComponent.modules} mod · ${selectedComponent.poles}`
                     : `DIN Rail 35mm · ${selectedComponent.modules} mod · ${selectedComponent.poles}`}
@@ -982,18 +1046,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       ))}
                     </div>
                   </div>
+                  {(() => {
+                    const resolvedDoorPos = getDoorMountedComponentPosition(selectedComponent, activeBounds);
+                    return (
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 mb-1">DOOR X (px)</div>
                       <input
                         type="number"
-                        value={Math.round(selectedComponent.mountX ?? 500)}
-                        onChange={(e) =>
+                        value={Math.round(resolvedDoorPos.x)}
+                        onChange={(e) => {
+                          const rawX = Number(e.target.value);
+                          if (!Number.isFinite(rawX)) return;
+                          const clamped = clampDoorMountedPosition(
+                            rawX,
+                            resolvedDoorPos.y,
+                            activeBounds
+                          );
                           onUpdateComponent(selectedComponent.id, {
                             mountType: 'panel_door',
-                            mountX: Math.max(24, Number(e.target.value) || 0),
-                          })
-                        }
+                            mountX: clamped.x,
+                            mountY: clamped.y,
+                          });
+                        }}
                         className={`w-full font-mono-tabular ${inputCls}`}
                       />
                     </div>
@@ -1001,17 +1076,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 mb-1">DOOR Y (px)</div>
                       <input
                         type="number"
-                        value={Math.round(selectedComponent.mountY ?? 60)}
-                        onChange={(e) =>
+                        value={Math.round(resolvedDoorPos.y)}
+                        onChange={(e) => {
+                          const rawY = Number(e.target.value);
+                          if (!Number.isFinite(rawY)) return;
+                          const clamped = clampDoorMountedPosition(
+                            resolvedDoorPos.x,
+                            rawY,
+                            activeBounds
+                          );
                           onUpdateComponent(selectedComponent.id, {
                             mountType: 'panel_door',
-                            mountY: Math.max(24, Number(e.target.value) || 0),
-                          })
-                        }
+                            mountX: clamped.x,
+                            mountY: clamped.y,
+                          });
+                        }}
                         className={`w-full font-mono-tabular ${inputCls}`}
                       />
                     </div>
                   </div>
+                    );
+                  })()}
                 </div>
               ) : selectedComponent.type !== 'PLC_CPU' &&
               selectedComponent.type !== 'DC_PSU' &&
@@ -2005,6 +2090,26 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   />
                 </label>
               </div>
+              <label className="flex items-start gap-2.5 p-2 rounded-md border border-[#D9E3F0] dark:border-slate-800 bg-white/80 dark:bg-[#131C2E]/80 cursor-pointer hover:border-indigo-300 dark:hover:border-blue-500/40 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={settings.routeToNearestDucting !== false}
+                  onChange={(e) =>
+                    onUpdateSettings({ routeToNearestDucting: e.target.checked })
+                  }
+                  className="mt-0.5 w-3.5 h-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-800 cursor-pointer"
+                />
+                <span className="min-w-0">
+                  <span className="text-[11.5px] font-medium text-slate-800 dark:text-slate-100 block leading-tight">
+                    Should be routing to nearest ducting
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5 leading-snug">
+                    {settings.routeToNearestDucting !== false
+                      ? 'Auto-snaps wires through nearest 3.5cm ducting.'
+                      : 'Free routing: click & drag wire bends anywhere without snapping to ducting.'}
+                  </span>
+                </span>
+              </label>
             </div>
 
             {/* FAULT SOURCE */}

@@ -11,6 +11,7 @@ import {
   getActivePanelBounds,
   getCatalogItemHeightPx,
   getComponentHeightPx,
+  getDoorPanelDefaultPosition,
   getPanelDimensionsMm,
   isDuctPositionValid,
   isPanelDoorMounted,
@@ -412,16 +413,24 @@ export function rerouteAllPanelWires(
       if (role === 'L1') return terms.find((t) => t.id === 'bot-0') || terms.find((t) => t.role === 'L1');
       if (role === 'N') return terms.find((t) => t.id === 'bot-1') || terms.find((t) => t.role === 'N');
     }
+    if (c.catalogId === 'cat-meter-iem3255') {
+      if (role === 'L1') return terms.find((t) => t.id === 'bot-v1') || terms.find((t) => t.role === 'L1');
+      if (role === 'L2') return terms.find((t) => t.id === 'bot-v2') || terms.find((t) => t.role === 'L2');
+      if (role === 'L3') return terms.find((t) => t.id === 'bot-v3') || terms.find((t) => t.role === 'L3');
+      if (role === 'N') return terms.find((t) => t.id === 'bot-vn') || terms.find((t) => t.role === 'N');
+    }
     const side = c.supplyDirection === 'bottom' ? 'bottom' : 'top';
     return terms.find((t) => t.side === side && t.role === role) || terms.find((t) => t.role === role);
   };
 
+  const dinComps = components.filter((c) => !isPanelDoorMounted(c));
+
   const outCablesAll = (project.cables || []).filter((c) => c.direction === 'out');
   const inCablesAll = (project.cables || []).filter((c) => c.direction === 'in');
-  const breakerComps = components.filter(
+  const breakerComps = dinComps.filter(
     (c) => c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD' || c.type === 'FUSE'
   );
-  const hasDedicatedUpstream = components.some(
+  const hasDedicatedUpstream = dinComps.some(
     (c) =>
       c.type === 'ISOLATOR' ||
       c.type === 'ATS' ||
@@ -452,18 +461,33 @@ export function rerouteAllPanelWires(
         ? 45
         : c.type === 'MCB'
         ? 35
+        : c.type === 'RCBO'
+        ? 30
         : c.type === 'RCD'
         ? 25
+        : c.type === 'AFDD'
+        ? 20
+        : c.type === 'FUSE'
+        ? 15
         : 0;
     const ratingBonus = Math.min(20, (c.ratingA || 0) / 25);
     const railPosPenalty = (railOrder.get(c.railId) ?? 0) * 5 + c.positionMod * 0.2;
     return isMulti + typeScore + ratingBonus - railPosPenalty;
   };
 
-  const incomerCandidates = components
-    .filter((c) => c.type === 'ISOLATOR' || c.type === 'RCD' || c.type === 'MCB' || c.type === 'ATS')
+  const incomerCandidates = dinComps
+    .filter(
+      (c) =>
+        c.type === 'ISOLATOR' ||
+        c.type === 'RCD' ||
+        c.type === 'MCB' ||
+        c.type === 'ATS' ||
+        c.type === 'RCBO' ||
+        c.type === 'AFDD' ||
+        c.type === 'FUSE'
+    )
     .sort((a, b) => scoreIncomer(b) - scoreIncomer(a));
-  const mainIncomer = allUniformBranchMcbs ? null : incomerCandidates[0] || components[0];
+  const mainIncomer = allUniformBranchMcbs ? null : incomerCandidates[0] || null;
   if (mainIncomer) {
     mainIncomer.sourceId = null;
   }
@@ -594,17 +618,36 @@ export function rerouteAllPanelWires(
           (c.type === 'MCB' || c.type === 'RCBO' || c.type === 'AFDD' || c.type === 'FUSE')
       );
 
+  const hasAcEquipment =
+    Boolean(activeFeeder) ||
+    branchBreakers.length > 0 ||
+    inCablesAll.length > 0 ||
+    project.busbars.some((b) => b.kind === 'L1' || b.kind === 'L') ||
+    dinComps.some(
+      (c) =>
+        c.type === 'SPD' ||
+        c.type === 'METER' ||
+        c.type === 'DC_PSU' ||
+        c.type === 'CONTACTOR' ||
+        c.type === 'SERVICE_SOCKET' ||
+        c.type === 'CROSS_MODULE' ||
+        (c.type === 'PLC_CPU' && getTerminalsForComponent(c).some((t) => t.role === 'L1'))
+    );
+
+  const needsOriginL1Bus = !activeFeeder && (hasAcEquipment || !needsDc);
+
   const shouldUsePhaseBusbars =
     (has3pEquip &&
       (options?.usePhaseBusbars ||
         isHeavy3pFeeder(mainIncomer) ||
         branchBreakers.length >= 2 ||
         project.busbars.some((b) => b.kind === 'L1' || b.kind === 'L2' || b.kind === 'L3'))) ||
-    allUniformBranchMcbs;
+    allUniformBranchMcbs ||
+    needsOriginL1Bus;
 
-  const l1BusId = allUniformBranchMcbs ? 'bus-ai-l1' : 'bus-dist-l1';
-  const l2BusId = allUniformBranchMcbs ? 'bus-ai-l2' : 'bus-dist-l2';
-  const l3BusId = allUniformBranchMcbs ? 'bus-ai-l3' : 'bus-dist-l3';
+  const l1BusId = !activeFeeder ? 'bus-ai-l1' : 'bus-dist-l1';
+  const l2BusId = !activeFeeder ? 'bus-ai-l2' : 'bus-dist-l2';
+  const l3BusId = !activeFeeder ? 'bus-ai-l3' : 'bus-dist-l3';
 
   const l1Bus = shouldUsePhaseBusbars
     ? ensureBusbar(project, 'L1', 'L1', 'brown', l1BusId)
@@ -748,7 +791,7 @@ export function rerouteAllPanelWires(
     spd.sourceId = activeFeeder?.id ?? null;
   }
 
-  const acSupply = branchBreakers[0] || activeFeeder || components[0];
+  const acSupply: PanelComponent | null = branchBreakers[0] || activeFeeder || null;
 
   // Wire 1P Meters
   meter1pList.forEach((m, idx) => {
@@ -758,13 +801,28 @@ export function rerouteAllPanelWires(
     const inN = getPowerIn(m, 'N');
     if (inL) {
       if (phaseBus) addWire(phaseBus.id, 'pin-0', m.id, inL.id, phaseType, 2.5);
-      else {
+      else if (acSupply && acSupply.id !== m.id) {
         const sup = getPowerOut(acSupply, 'L1');
         if (sup) addWire(acSupply.id, sup.id, m.id, inL.id, 'L1', 2.5);
       }
     }
     if (inN) addWire(nBus.id, 'pin-0', m.id, inN.id, 'N', 2.5);
   });
+
+  // Wire 3P Meter (iEM3255 bottom V1, V2, V3, Vn voltage sensing)
+  if (meter3p) {
+    for (const ph of ['L1', 'L2', 'L3'] as const) {
+      const mIn = getPowerIn(meter3p, ph);
+      const pBus = phaseBusMap[ph];
+      const fOut = activeFeeder && activeFeeder.id !== meter3p.id ? getPowerOut(activeFeeder, ph) : undefined;
+      if (mIn) {
+        if (pBus) addWire(pBus.id, 'pin-0', meter3p.id, mIn.id, ph, 2.5);
+        else if (activeFeeder && fOut) addWire(activeFeeder.id, fOut.id, meter3p.id, mIn.id, ph, 2.5);
+      }
+    }
+    const mInN = getPowerIn(meter3p, 'N');
+    if (mInN) addWire(nBus.id, 'pin-0', meter3p.id, mInN.id, 'N', 2.5);
+  }
 
   // Wire PSUs
   const psus = components.filter((c) => c.type === 'DC_PSU');
@@ -773,8 +831,12 @@ export function rerouteAllPanelWires(
     const lIn = terms.find((t) => t.role === 'L1');
     const nIn = terms.find((t) => t.role === 'N');
     const peIn = terms.find((t) => t.role === 'PE');
-    const sup = getPowerOut(acSupply, 'L1');
-    if (sup && lIn) addWire(acSupply.id, sup.id, psu.id, lIn.id, 'L1', 2.5);
+    const sup = acSupply && acSupply.id !== psu.id ? getPowerOut(acSupply, 'L1') : undefined;
+    if (sup && lIn && acSupply) {
+      addWire(acSupply.id, sup.id, psu.id, lIn.id, 'L1', 2.5);
+    } else if (lIn && l1Bus) {
+      addWire(l1Bus.id, 'pin-0', psu.id, lIn.id, 'L1', 2.5);
+    }
     if (nIn) addWire(nBus.id, 'pin-0', psu.id, nIn.id, 'N', 2.5);
     if (peIn) addWire(psu.id, peIn.id, peBus.id, 'pin-0', 'PE', 2.5);
     if (dcPlusBus && dcMinusBus) {
@@ -783,7 +845,7 @@ export function rerouteAllPanelWires(
       if (dcP) addWire(psu.id, dcP.id, dcPlusBus.id, 'pin-0', 'DC24', 2.5);
       if (dcM) addWire(psu.id, dcM.id, dcMinusBus.id, 'pin-0', 'DC0', 2.5);
     }
-    psu.sourceId = acSupply.id;
+    psu.sourceId = acSupply ? acSupply.id : null;
   }
 
   // Wire PLCs, MOXA Gateways/Switches, Contactors, Sensors, Valves
@@ -798,8 +860,9 @@ export function rerouteAllPanelWires(
     const dcM = terms.find((t) => t.role === 'DC_MINUS');
     const comTerm = terms.find((t) => t.role === 'COM');
     if (lIn && nIn) {
-      const sup = getPowerOut(acSupply, 'L1');
-      if (sup) addWire(acSupply.id, sup.id, plc.id, lIn.id, 'L1', 1.5);
+      const sup = acSupply && acSupply.id !== plc.id ? getPowerOut(acSupply, 'L1') : undefined;
+      if (sup && acSupply) addWire(acSupply.id, sup.id, plc.id, lIn.id, 'L1', 1.5);
+      else if (l1Bus) addWire(l1Bus.id, 'pin-0', plc.id, lIn.id, 'L1', 1.5);
       addWire(nBus.id, 'pin-0', plc.id, nIn.id, 'N', 1.5);
       if (peIn) addWire(plc.id, peIn.id, peBus.id, 'pin-0', 'PE', 1.5);
     } else if (dcP && dcM && dcPlusBus && dcMinusBus) {
@@ -827,7 +890,7 @@ export function rerouteAllPanelWires(
         const getRs485Sig = (m: PanelComponent) => {
           const ts = getTerminalsForComponent(m);
           return (
-            ts.find((t) => t.id === 'bot-a' || t.id === 'bot-d1') ||
+            ts.find((t) => t.id === 'top-a' || t.id === 'bot-a' || t.id === 'bot-d1') ||
             ts.find((t) => t.side === 'bottom' && t.role === 'SIGNAL') ||
             ts.find((t) => t.role === 'SIGNAL')
           );
@@ -857,8 +920,11 @@ export function rerouteAllPanelWires(
     const a2 = terms.find((t) => t.role === 'COIL_A2');
     if (k.type === 'CONTACTOR') {
       const inL = terms.find((t) => t.side === 'top' && t.role === 'L1');
-      const sup = getPowerOut(acSupply, 'L1');
-      if (sup && inL) addWire(acSupply.id, sup.id, k.id, inL.id, 'L1', 1.5);
+      const sup = acSupply && acSupply.id !== k.id ? getPowerOut(acSupply, 'L1') : undefined;
+      if (inL) {
+        if (sup && acSupply) addWire(acSupply.id, sup.id, k.id, inL.id, 'L1', 1.5);
+        else if (l1Bus) addWire(l1Bus.id, 'pin-0', k.id, inL.id, 'L1', 1.5);
+      }
       if (a2) addWire(k.id, a2.id, nBus.id, 'pin-0', 'N', 1.5);
     } else if (a2 && dcMinusBus) {
       addWire(k.id, a2.id, dcMinusBus.id, 'pin-0', 'DC0', 0.75);
@@ -872,19 +938,22 @@ export function rerouteAllPanelWires(
     }
   }
 
-  // Wire Door-Mounted Pilot Lamps (22mm Harmony XB4) to active feeder phase or PLC 24V DO + return
+  // Wire Door-Mounted Pilot Lamps (22mm Harmony XB4) to active feeder phase/L1 busbar + N (or 24VDC if DC-only panel)
   for (const ind of components.filter((c) => c.type === 'INDICATOR')) {
     const terms = getTerminalsForComponent(ind);
     const x1 = terms.find((t) => t.side === 'top') || terms[0];
     const x2 = terms.find((t) => t.side === 'bottom') || terms[1];
     if (x1 && x2) {
-      const supL1 = getPowerOut(acSupply, 'L1');
-      if (supL1) {
+      const supL1 = acSupply && acSupply.id !== ind.id ? getPowerOut(acSupply, 'L1') : undefined;
+      if (supL1 && acSupply) {
         addWire(acSupply.id, supL1.id, ind.id, x1.id, 'L1', 1.5);
         addWire(ind.id, x2.id, nBus.id, 'pin-0', 'N', 1.5);
-      } else if (dcPlusBus && dcMinusBus) {
+      } else if (!hasAcEquipment && dcPlusBus && dcMinusBus) {
         addWire(dcPlusBus.id, 'pin-0', ind.id, x1.id, 'DC24', 1.0);
         addWire(ind.id, x2.id, dcMinusBus.id, 'pin-0', 'DC0', 1.0);
+      } else if (l1Bus) {
+        addWire(l1Bus.id, 'pin-0', ind.id, x1.id, 'L1', 1.5);
+        addWire(ind.id, x2.id, nBus.id, 'pin-0', 'N', 1.5);
       }
     }
   }
@@ -2181,18 +2250,7 @@ export function applyAiPanelActions(
 
           if (cat.defaultMountType === 'panel_door') {
             const existingDoors = next.components.filter((c) => isPanelDoorMounted(c));
-            const doorIdx = existingDoors.length;
-            const doorCols = Math.max(1, Math.floor((bounds.w - 40) / 62));
-            const col = doorIdx % doorCols;
-            const row = Math.floor(doorIdx / doorCols);
-            const doorX = Math.max(
-              bounds.x + 8,
-              Math.round(bounds.right - DOOR_PILOT_SIZE_PX - 12 - col * 62)
-            );
-            const doorY = Math.min(
-              bounds.bottom - DOOR_PILOT_SIZE_PX - 8,
-              Math.round(bounds.y + 10 + row * 62)
-            );
+            const doorPos = getDoorPanelDefaultPosition(bounds, existingDoors.length);
 
             const doorComp: PanelComponent = {
               id: `ai-cmp-${Date.now()}-${next.components.length + overflowTemplates.length + 1}-${i}`,
@@ -2204,8 +2262,8 @@ export function applyAiPanelActions(
               railId: next.rails[0]?.id || 'rail-1',
               positionMod: 0,
               mountType: 'panel_door',
-              mountX: doorX,
-              mountY: doorY,
+              mountX: doorPos.x,
+              mountY: doorPos.y,
               modules: mods,
               heightPx: catHeight,
               poles: cat.defaultPoles,

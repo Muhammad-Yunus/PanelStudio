@@ -111,8 +111,14 @@ function findPrimaryIncomer(project: PanelProject): PanelComponent | undefined {
         ? 45
         : c.type === 'MCB'
         ? 35
+        : c.type === 'RCBO'
+        ? 30
         : c.type === 'RCD'
         ? 25
+        : c.type === 'AFDD'
+        ? 20
+        : c.type === 'FUSE'
+        ? 15
         : 0;
     const ratingBonus = Math.min(20, (c.ratingA || 0) / 25);
     const posPenalty = (railOrder.get(c.railId) ?? 0) * 5 + c.positionMod * 0.2;
@@ -371,7 +377,7 @@ function wireUnwiredComponent(
   }
 
   // AC Phase inputs (for non-primary-incomer or components expecting upstream supply)
-  if (comp.id !== incomer?.id) {
+  if (comp.id !== incomer?.id && comp.type !== 'INDICATOR') {
     for (const ph of ['L1', 'L2', 'L3'] as const) {
       const targetIn = terms.find((t) => t.side === inSide && t.role === ph);
       if (!targetIn) continue;
@@ -393,9 +399,11 @@ function wireUnwiredComponent(
   }
 
   // Neutral input/return
-  const nTerm = terms.find((t) => t.side === inSide && t.role === 'N') || terms.find((t) => t.role === 'N');
-  if (nTerm) {
-    addW(nBus.id, 'pin-0', comp.id, nTerm.id, 'N', comp.cableCrossSectionMm2 || 2.5);
+  if (comp.type !== 'INDICATOR') {
+    const nTerm = terms.find((t) => t.side === inSide && t.role === 'N') || terms.find((t) => t.role === 'N');
+    if (nTerm) {
+      addW(nBus.id, 'pin-0', comp.id, nTerm.id, 'N', comp.cableCrossSectionMm2 || 2.5);
+    }
   }
 
   // Earth bonding
@@ -433,7 +441,7 @@ function wireUnwiredComponent(
       if (l1Bus) {
         addW(l1Bus.id, 'pin-0', comp.id, x1.id, 'L1', 1.5);
         addW(comp.id, x2.id, nBus.id, 'pin-0', 'N', 1.5);
-      } else if (feeder) {
+      } else if (feeder && feeder.id !== comp.id) {
         const fOut = getTerminalsForComponent(feeder).find(
           (t) => t.side === fOutSide && t.role === 'L1'
         );

@@ -1,6 +1,7 @@
 import {
   findOptimalNewBusbarPlacement,
   isBusbarPositionValid,
+  isPanelDoorMounted,
   resolveBusbarPosition,
 } from './antiOverlap.ts';
 import type {
@@ -23,6 +24,27 @@ export function getTerminalWireCount(
     if (w.toId === entityId && w.toTerminal === terminalId) count++;
   }
   return count;
+}
+
+export function isDoorExternalWire(
+  project: Pick<PanelProject, 'components'>,
+  wire: Pick<WireConnection, 'fromId' | 'toId'>
+): boolean {
+  const fromComp = project.components.find((c) => c.id === wire.fromId);
+  const toComp = project.components.find((c) => c.id === wire.toId);
+  return Boolean(
+    (fromComp && isPanelDoorMounted(fromComp)) ||
+      (toComp && isPanelDoorMounted(toComp))
+  );
+}
+
+export function isExternalWire(
+  project: Pick<PanelProject, 'components' | 'cables'>,
+  wire: Pick<WireConnection, 'fromId' | 'toId'>
+): boolean {
+  if (isDoorExternalWire(project, wire)) return true;
+  const cables = project.cables || [];
+  return cables.some((c) => c.id === wire.fromId || c.id === wire.toId);
 }
 
 export type CanonicalBusbarKind =
@@ -440,28 +462,56 @@ export function connectWireRespectingBranchLimit(
     `${prefix}-${Date.now().toString(36)}-${project.wires.length + 1}-${Math.random().toString(36).slice(2, 5)}`;
 
   let { fromId, fromTerminal, toId, toTerminal } = wireInput;
-  const { wireType, crossSectionMm2, label } = wireInput;
+  const { wireType, crossSectionMm2, label, routeToNearestDuct, waypoints } = wireInput;
+  const routingOverrides: Partial<Pick<WireConnection, 'routeToNearestDuct' | 'waypoints'>> = {
+    ...(routeToNearestDuct !== undefined ? { routeToNearestDuct } : {}),
+    ...(waypoints && waypoints.length > 0 ? { waypoints } : {}),
+  };
 
-  // Skip exact duplicate connection
-  const duplicate = project.wires.some(
-    (w) =>
-      (w.fromId === fromId &&
-        w.fromTerminal === fromTerminal &&
-        w.toId === toId &&
-        w.toTerminal === toTerminal) ||
-      (w.fromId === toId &&
-        w.fromTerminal === toTerminal &&
-        w.toId === fromId &&
-        w.toTerminal === fromTerminal)
+  if (fromId === toId && fromTerminal === toTerminal) {
+    return { wiresAdded: [], tapStrategy: 'duplicate-skipped' };
+  }
+
+  // If either endpoint is a busbar, ensure we treat any wire between that busbar (on any pin) and the same target terminal as a duplicate
+  let fromBus = project.busbars.find((b) => b.id === fromId) || null;
+  let toBus = project.busbars.find((b) => b.id === toId) || null;
+
+  const endpointPairAlreadyConnected = (
+    aId: string,
+    aTerm: string,
+    bId: string,
+    bTerm: string,
+    aIsBus: boolean,
+    bIsBus: boolean
+  ): boolean =>
+    project.wires.some((w) => {
+      const matchAB =
+        w.fromId === aId &&
+        (aIsBus || w.fromTerminal === aTerm) &&
+        w.toId === bId &&
+        (bIsBus || w.toTerminal === bTerm);
+      const matchBA =
+        w.toId === aId &&
+        (aIsBus || w.toTerminal === aTerm) &&
+        w.fromId === bId &&
+        (bIsBus || w.fromTerminal === bTerm);
+      return (matchAB || matchBA) && (!aIsBus && !bIsBus ? true : w.wireType === wireType);
+    });
+
+  // Skip exact duplicate connection (and same-busbar-to-same-terminal duplicate across pins)
+  const duplicate = endpointPairAlreadyConnected(
+    fromId,
+    fromTerminal,
+    toId,
+    toTerminal,
+    Boolean(fromBus),
+    Boolean(toBus)
   );
   if (duplicate) {
     return { wiresAdded: [], tapStrategy: 'duplicate-skipped' };
   }
 
   // If either endpoint is already a busbar, ensure we pick an uncrowded pin on that busbar
-  let fromBus = project.busbars.find((b) => b.id === fromId) || null;
-  let toBus = project.busbars.find((b) => b.id === toId) || null;
-
   if (fromBus && getTerminalWireCount(project.wires, fromId, fromTerminal) >= 1) {
     const cleanPin = allocateBusbarPin(project, fromBus, true, MAX_WIRES_PER_PORT);
     if (cleanPin) {
@@ -547,6 +597,9 @@ export function connectWireRespectingBranchLimit(
 
     const fromAttachedBus = findAttachedDistBus(fromId, fromTerminal);
     if (fromAttachedBus) {
+      if (endpointPairAlreadyConnected(fromAttachedBus.id, 'pin-0', toId, toTerminal, true, false)) {
+        return { wiresAdded: [], tapStrategy: 'duplicate-skipped' };
+      }
       const pin = allocateBusbarPin(project, fromAttachedBus, true, MAX_WIRES_PER_PORT);
       if (pin) {
         const created: WireConnection = {
@@ -558,6 +611,7 @@ export function connectWireRespectingBranchLimit(
           wireType,
           crossSectionMm2,
           label,
+          ...routingOverrides,
         };
         project.wires.push(created);
         return {
@@ -571,6 +625,9 @@ export function connectWireRespectingBranchLimit(
 
     const toAttachedBus = findAttachedDistBus(toId, toTerminal);
     if (toAttachedBus) {
+      if (endpointPairAlreadyConnected(fromId, fromTerminal, toAttachedBus.id, 'pin-0', false, true)) {
+        return { wiresAdded: [], tapStrategy: 'duplicate-skipped' };
+      }
       const pin = allocateBusbarPin(project, toAttachedBus, true, MAX_WIRES_PER_PORT);
       if (pin) {
         const created: WireConnection = {
@@ -582,6 +639,7 @@ export function connectWireRespectingBranchLimit(
           wireType,
           crossSectionMm2,
           label,
+          ...routingOverrides,
         };
         project.wires.push(created);
         return {
@@ -608,6 +666,7 @@ export function connectWireRespectingBranchLimit(
       wireType,
       crossSectionMm2,
       label,
+      ...routingOverrides,
     };
     project.wires.push(created);
     return {
@@ -649,6 +708,7 @@ export function connectWireRespectingBranchLimit(
         wireType,
         crossSectionMm2,
         label,
+        ...routingOverrides,
       };
       project.wires.push(created);
       return {
@@ -714,6 +774,7 @@ export function connectWireRespectingBranchLimit(
         wireType,
         crossSectionMm2,
         label,
+        ...routingOverrides,
       };
       project.wires.push(leafWire);
       return {
@@ -738,6 +799,7 @@ export function connectWireRespectingBranchLimit(
       wireType,
       crossSectionMm2,
       label,
+      ...routingOverrides,
     };
     project.wires.push(created);
     return {
@@ -757,6 +819,7 @@ export function connectWireRespectingBranchLimit(
     wireType,
     crossSectionMm2,
     label,
+    ...routingOverrides,
   };
   project.wires.push(fallback);
   return {

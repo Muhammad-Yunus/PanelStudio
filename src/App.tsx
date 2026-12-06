@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   ChevronDown,
@@ -12,6 +12,7 @@ import {
   Sparkles,
   Sun,
   Undo2,
+  Upload,
   Zap,
 } from 'lucide-react';
 import { AiAgentDrawer } from './components/AiAgentDrawer.tsx';
@@ -33,6 +34,7 @@ import {
 import {
   applySelectionGroupMove,
   checkPanelBoundaryOverflows,
+  clampDoorMountedPosition,
   clampDuctToBounds,
   computeMinRequiredPanelMm,
   DOOR_PILOT_SIZE_PX,
@@ -44,6 +46,7 @@ import {
   getActivePanelBounds,
   getCatalogItemHeightPx,
   getComponentHeightPx,
+  getDoorPanelDefaultPosition,
   getPanelDimensionsMm,
   getRailHeightForComponents,
   getRailWidthLimits,
@@ -98,11 +101,60 @@ function normalizeProjectBounds(p: PanelProject): PanelProject {
   const dims = getPanelDimensionsMm(cloned);
   cloned.combBusbars = [];
   cloned.settings = {
+    ...PRESET_EMPTY_PANEL.settings,
     ...cloned.settings,
     panelWidthMm: dims.widthMm,
     panelHeightMm: dims.heightMm,
+    routeToNearestDucting: cloned.settings?.routeToNearestDucting ?? true,
   };
   return cloned;
+}
+
+function parseImportedPanelJson(rawText: string): PanelProject {
+  const parsed: unknown = JSON.parse(rawText);
+  const candidate =
+    parsed &&
+    typeof parsed === 'object' &&
+    'project' in parsed &&
+    (parsed as { project?: unknown }).project &&
+    typeof (parsed as { project?: unknown }).project === 'object'
+      ? (parsed as { project: Record<string, unknown> }).project
+      : (parsed as Record<string, unknown>);
+
+  if (
+    !candidate ||
+    typeof candidate !== 'object' ||
+    typeof candidate.name !== 'string' ||
+    !candidate.settings ||
+    typeof candidate.settings !== 'object' ||
+    !Array.isArray(candidate.rails) ||
+    !Array.isArray(candidate.components) ||
+    !Array.isArray(candidate.wires)
+  ) {
+    throw new Error('File JSON bukan format .panel.json yang valid.');
+  }
+
+  const normalizedInput: PanelProject = {
+    id: typeof candidate.id === 'string' && candidate.id.trim() ? candidate.id : `imp-${Date.now()}`,
+    name: candidate.name.trim() || 'Imported Panel',
+    description: typeof candidate.description === 'string' ? candidate.description : '',
+    settings: {
+      ...PRESET_EMPTY_PANEL.settings,
+      ...(candidate.settings as Partial<PanelSettings>),
+    },
+    rails: candidate.rails as PanelProject['rails'],
+    ducts: Array.isArray(candidate.ducts) ? (candidate.ducts as PanelProject['ducts']) : [],
+    components: candidate.components as PanelProject['components'],
+    busbars: Array.isArray(candidate.busbars) ? (candidate.busbars as PanelProject['busbars']) : [],
+    combBusbars: [],
+    wires: candidate.wires as PanelProject['wires'],
+    cables: Array.isArray(candidate.cables) ? (candidate.cables as PanelProject['cables']) : [],
+    plcProgram: Array.isArray(candidate.plcProgram)
+      ? (candidate.plcProgram as PanelProject['plcProgram'])
+      : [],
+  };
+
+  return normalizeProjectBounds(normalizedInput);
 }
 
 const EMPTY_CANVAS_SELECTION: CanvasSelection = {
@@ -125,6 +177,7 @@ export default function App() {
   const [historyPast, setHistoryPast] = useState<PanelProject[]>([]);
   const [historyFuture, setHistoryFuture] = useState<PanelProject[]>([]);
   const [catalog, setCatalog] = useState<CatalogItem[]>(COMPONENT_CATALOG);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   // Views & Modes
   const [workspaceView, setWorkspaceView] = useState<'panel' | 'export'>('panel');
@@ -800,25 +853,15 @@ export default function App() {
 
     if (item.defaultMountType === 'panel_door') {
       const existingDoors = project.components.filter((c) => isPanelDoorMounted(c));
-      const fallbackX = Math.max(
-        bounds.x + 8,
-        bounds.right - DOOR_PILOT_SIZE_PX - 12 - existingDoors.length * 62
-      );
-      const fallbackY = bounds.y + 10;
-      const mountX = Math.max(
-        bounds.x + 4,
-        Math.min(
-          bounds.right - DOOR_PILOT_SIZE_PX - 4,
-          Math.round(pt ? pt.x - DOOR_PILOT_SIZE_PX / 2 : fallbackX)
-        )
-      );
-      const mountY = Math.max(
-        bounds.y + 4,
-        Math.min(
-          bounds.bottom - DOOR_PILOT_SIZE_PX - 4,
-          Math.round(pt ? pt.y - DOOR_PILOT_SIZE_PX / 2 : fallbackY)
-        )
-      );
+      const doorPos = pt
+        ? clampDoorMountedPosition(
+            pt.x - DOOR_PILOT_SIZE_PX / 2,
+            pt.y - DOOR_PILOT_SIZE_PX / 2,
+            bounds
+          )
+        : getDoorPanelDefaultPosition(bounds, existingDoors.length);
+      const mountX = doorPos.x;
+      const mountY = doorPos.y;
       const doorComp: PanelComponent = {
         id: compId,
         catalogId: item.id,
@@ -1045,20 +1088,13 @@ export default function App() {
       if (doorPos || isPanelDoorMounted(target)) {
         if (!doorPos) return prev;
         const bounds = getActivePanelBounds(prev);
-        const clampedX = Math.max(
-          bounds.x + 4,
-          Math.min(bounds.right - DOOR_PILOT_SIZE_PX - 4, Math.round(doorPos.mountX))
-        );
-        const clampedY = Math.max(
-          bounds.y + 4,
-          Math.min(bounds.bottom - DOOR_PILOT_SIZE_PX - 4, Math.round(doorPos.mountY))
-        );
-        if (clampedX === target.mountX && clampedY === target.mountY) return prev;
+        const clamped = clampDoorMountedPosition(doorPos.mountX, doorPos.mountY, bounds);
+        if (clamped.x === target.mountX && clamped.y === target.mountY) return prev;
         return {
           ...prev,
           components: prev.components.map((c) =>
             c.id === id
-              ? { ...c, mountType: 'panel_door' as const, mountX: clampedX, mountY: clampedY }
+              ? { ...c, mountType: 'panel_door' as const, mountX: clamped.x, mountY: clamped.y }
               : c
           ),
         };
@@ -1562,18 +1598,55 @@ export default function App() {
     setChatWorkspaceNonce((n) => n + 1);
   };
 
-  if (workspaceView === 'export') {
-    return (
-      <ExportSheetView
-        project={project}
-        simulation={simulation}
-        onBack={() => setWorkspaceView('panel')}
-      />
-    );
-  }
+  const triggerImportJsonPicker = useCallback(() => {
+    setProjectMenuOpen(false);
+    importInputRef.current?.click();
+  }, []);
+
+  const handleImportJsonFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const imported = parseImportedPanelJson(text);
+      commitProjectChange(() => imported);
+      setSelectedComponentId(null);
+      setSelectedWireId(null);
+      setSelectedBusbarId(null);
+      setSelectedDuctId(null);
+      setSelectedRailId(null);
+      setSelectedCableId(null);
+      setMultiSelection(EMPTY_CANVAS_SELECTION);
+      setWorkspaceView('panel');
+      setChatWorkspaceNonce((n) => n + 1);
+      notifyAutoAction(
+        `Imported "${imported.name}" (${imported.components.length} component${imported.components.length === 1 ? '' : 's'}, ${imported.wires.length} wire${imported.wires.length === 1 ? '' : 's'})`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membaca file JSON.';
+      notifyBoundaryBlock(`Import gagal: ${msg}`);
+    }
+  };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#EEF3F9] text-slate-800 dark:bg-[#0B1120] dark:text-slate-100 overflow-hidden transition-colors">
+    <>
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,.panel.json,application/json"
+        onChange={handleImportJsonFileChange}
+        className="hidden"
+      />
+      {workspaceView === 'export' ? (
+        <ExportSheetView
+          project={project}
+          simulation={simulation}
+          onBack={() => setWorkspaceView('panel')}
+          onImportJson={triggerImportJsonPicker}
+        />
+      ) : (
+        <div className="h-screen w-screen flex flex-col bg-[#EEF3F9] text-slate-800 dark:bg-[#0B1120] dark:text-slate-100 overflow-hidden transition-colors">
       {/* ================= TOP HEADER BAR ================= */}
       <header className="h-12 px-3 bg-[#F6F9FD] dark:bg-[#0D1321] border-b border-[#D6E0EE] dark:border-slate-800/90 flex items-center justify-between gap-3 shrink-0 z-40 transition-colors">
         {/* Left Zone */}
@@ -1603,7 +1676,7 @@ export default function App() {
 
             {projectMenuOpen && (
               <div className="absolute left-0 mt-1.5 w-72 bg-white dark:bg-[#0F1623] border border-[#D4DFED] dark:border-slate-700 rounded-md shadow-xl py-1.5 z-50">
-                <div className="px-2 pb-1.5 mb-1 border-b border-[#E2E9F3] dark:border-slate-800">
+                <div className="px-2 pb-1.5 mb-1 border-b border-[#E2E9F3] dark:border-slate-800 space-y-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -1617,6 +1690,19 @@ export default function App() {
                       <div className="font-semibold">New Panel Wizard...</div>
                       <div className="text-[10px] opacity-80">
                         Panel size · Auto DIN rail · Qty &amp; Auto-wire
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={triggerImportJsonPicker}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md bg-white hover:bg-[#F0F5FC] border border-[#D4DFED] text-slate-700 dark:bg-[#141D30] dark:hover:bg-[#1A253D] dark:border-slate-700/80 dark:text-slate-200 text-xs transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0 text-indigo-500 dark:text-blue-400" />
+                    <div className="text-left">
+                      <div className="font-semibold">Import Panel (.panel.json)...</div>
+                      <div className="text-[10px] opacity-75">
+                        Load exported JSON panel design into workspace
                       </div>
                     </div>
                   </button>
@@ -1860,6 +1946,16 @@ export default function App() {
 
           <button
             type="button"
+            onClick={triggerImportJsonPicker}
+            className="hidden sm:flex px-2.5 py-1.5 rounded-md bg-white hover:bg-[#EDF2FA] border border-[#D4DFED] text-slate-700 dark:bg-[#141D30] dark:hover:bg-slate-800 dark:border-slate-800 dark:text-slate-200 text-xs font-medium items-center gap-1.5 whitespace-nowrap"
+            title="Import design panel dari file .panel.json"
+          >
+            <Upload className="w-3.5 h-3.5 text-slate-400" />
+            <span className="hidden md:inline">Import</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setWorkspaceView('export')}
             className="px-2.5 py-1.5 rounded-md bg-white hover:bg-[#EDF2FA] border border-[#D4DFED] text-slate-700 dark:bg-[#141D30] dark:hover:bg-slate-800 dark:border-slate-800 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
           >
@@ -2020,6 +2116,12 @@ export default function App() {
               setCloudSyncBanner(feedbackNote);
               setTimeout(() => setCloudSyncBanner(null), 4000);
             }
+          }}
+          onUpdateWire={(id, patch) => {
+            commitProjectChange((prev) => ({
+              ...prev,
+              wires: prev.wires.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+            }));
           }}
           onDeleteWire={(id) => {
             commitProjectChange((prev) => ({
@@ -2367,6 +2469,8 @@ export default function App() {
           setTimeout(() => setCloudSyncBanner(null), 4000);
         }}
       />
-    </div>
+        </div>
+      )}
+    </>
   );
 }

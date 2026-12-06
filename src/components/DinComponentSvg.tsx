@@ -1768,31 +1768,125 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
       {component.type === 'METER' && (
         component.catalogId === 'cat-meter-iem3255' ? (
           <g>
-            {/* Schneider PowerLogic iEM3255 3P CT Meter (5M, H=164, Top Voltage Only) */}
-            <text x={12} y={topShoulderY + 12} fontSize="8.5" fontWeight="800" fill="#009E49">
-              Schneider PowerLogic
+            {/* Top Center Grey 4-Pin Pluggable Terminal Block (V0, NC, B-, A+) + Upper DIN Housing Vents */}
+            <rect x={87} y={0.5} width={86} height={25.5} rx={2} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.9} />
+            {[109.7, 130, 150.8].map((vx) => (
+              <line key={vx} x1={vx} y1={1} x2={vx} y2={25.5} stroke="#94A3B8" strokeWidth={0.6} />
+            ))}
+            {[188, 197, 206, 215, 224].map((vx) => (
+              <rect key={vx} x={vx} y={4} width={4} height={8} rx={0.8} fill="#CBD5E1" />
+            ))}
+
+            {/* Upper Stepped Faceplate Bevel & Standards Band */}
+            <rect x={2} y={topShoulderY} width={w - 4} height={9} fill="#F1F5F9" />
+            <text x={12} y={topShoulderY + 6.8} fontSize="4.6" fontWeight="700" fill="#64748B" className="select-none font-mono-tabular">
+              CE · M21 · 0120 · EAC
             </text>
-            <text x={w - 12} y={topShoulderY + 12} textAnchor="end" fontSize="7.5" fontWeight="800" fill="#334155">
+            {/* Signature Schneider Green Top Stripe */}
+            <rect x={6} y={topShoulderY + 9.5} width={w - 12} height={3.5} rx={0.8} fill="#009E49" />
+
+            {/* Left Brand, Model & Nameplate Specs */}
+            <text x={11} y={topShoulderY + 22} fontSize="8.8" fontWeight="800" fill="#009E49" className="select-none">
+              Schneider
+            </text>
+            <text x={11} y={topShoulderY + 29} fontSize="6.4" fontWeight="700" fill="#009E49" className="select-none">
+              Electric
+            </text>
+            <text x={11} y={topShoulderY + 39} fontSize="7.4" fontWeight="800" fill="#334155" className="select-none">
               iEM3255
             </text>
-            <rect x={14} y={topShoulderY + 17} width={w - 28} height={Math.max(46, bodyH - 38)} rx={3.5} fill="#0F172A" stroke="#334155" strokeWidth={1.1} />
-            <rect x={19} y={topShoulderY + 22} width={w - 38} height={Math.max(36, bodyH - 48)} rx={2} fill={isEnergized ? '#064E3B' : '#1E293B'} />
-            <text x={w / 2} y={topShoulderY + 41} textAnchor="middle" fontSize="14" fontWeight="700" fill={isEnergized ? '#6EE7B7' : '#64748B'} className="font-mono-tabular">
+            <text x={11} y={topShoulderY + 75} fontSize="5.1" fontWeight="600" fill="#475569" className="select-none font-mono-tabular">
+              3×100V(173V)...3×277V(480V)~
+            </text>
+            <text x={11} y={topShoulderY + 83} fontSize="5.1" fontWeight="600" fill="#475569" className="select-none font-mono-tabular">
+              50/60Hz, 10VA · Uimp 6kV
+            </text>
+            <text x={11} y={topShoulderY + 91} fontSize="5.0" fontWeight="600" fill="#475569" className="select-none font-mono-tabular">
+              0,05-5(6)A · Cl. 0,5S (Cl. C)
+            </text>
+            <text x={11} y={botShoulderY - 5} fontSize="4.7" fontWeight="600" fill="#64748B" className="select-none font-mono-tabular">
+              S/N: 1016202080
+            </text>
+
+            {/* Center-Left Metrological LEDs (ON & 5000 imp/kWh) */}
+            <text x={114} y={topShoulderY + 27} textAnchor="end" fontSize="5.2" fontWeight="700" fill="#475569" className="select-none">
+              ON
+            </text>
+            <rect x={117} y={topShoulderY + 22} width={5.5} height={5.5} rx={1} fill={isEnergized ? '#22C55E' : '#334155'} stroke="#1E293B" strokeWidth={0.5} />
+            <text x={114} y={topShoulderY + 41} textAnchor="end" fontSize="4.8" fontWeight="700" fill="#475569" className="select-none">
+              5000 imp/kWh
+            </text>
+            <rect x={117} y={topShoulderY + 36} width={5.5} height={5.5} rx={1} fill={isEnergized ? '#EF4444' : '#334155'} stroke="#1E293B" strokeWidth={0.5} />
+
+            {/* Right Wide Backlit Monochrome LCD Display */}
+            <rect x={128} y={topShoulderY + 17} width={w - 138} height={47} rx={2.5} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.9} />
+            <rect
+              x={131}
+              y={topShoulderY + 20}
+              width={w - 144}
+              height={41}
+              rx={1.5}
+              fill={isEnergized ? '#A7BE9B' : '#7D8B78'}
+              stroke="#475569"
+              strokeWidth={0.7}
+            />
+            <text x={131 + (w - 144) / 2} y={topShoulderY + 38} textAnchor="middle" fontSize="13.5" fontWeight="800" fill="#0F172A" className="font-mono-tabular select-none">
               {isEnergized ? `${(elecState?.currentA || 0).toFixed(1)} A` : '0.0 A'}
             </text>
-            <text x={w / 2} y={topShoulderY + 55} textAnchor="middle" fontSize="8.8" fill={isEnergized ? '#A7F3D0' : '#64748B'} className="font-mono-tabular">
-              {isEnergized ? `3~ ${elecState?.voltageV || 400}V · RS485 MODBUS` : '3~ --- V · STANDBY'}
+            <text x={131 + (w - 144) / 2} y={topShoulderY + 52} textAnchor="middle" fontSize="7.4" fontWeight="700" fill="#1E293B" className="font-mono-tabular select-none">
+              {isEnergized ? `3~ ${elecState?.voltageV || 400}V · kWh` : '3~ --- V · STANDBY'}
             </text>
-            {/* Metrological LEDs + 4 Tactical Keypad Buttons */}
-            <circle cx={24} cy={botShoulderY - 12} r={3} fill={isEnergized ? '#22C55E' : '#94A3B8'} />
-            <circle cx={38} cy={botShoulderY - 12} r={2.5} fill={isEnergized ? '#EF4444' : '#94A3B8'} />
-            {['ESC', '▲', '▼', 'OK'].map((lbl, idx) => (
-              <g key={lbl}>
-                <rect x={w / 2 - 42 + idx * 24} y={botShoulderY - 17} width={18} height={11} rx={1.8} fill="#334155" />
-                <text x={w / 2 - 33 + idx * 24} y={botShoulderY - 9.5} textAnchor="middle" fontSize="5.4" fontWeight="700" fill="#F8FAFC">
-                  {lbl}
+
+            {/* 3 Grey Tactile Navigation Keys Below LCD: ∇, OK, ESC + Config/Reset */}
+            {[
+              { lbl: '∇', x: 129 },
+              { lbl: 'OK', x: 168 },
+              { lbl: 'ESC', x: 207 },
+            ].map((btn) => (
+              <g key={btn.lbl}>
+                <rect x={btn.x} y={topShoulderY + 71} width={31} height={13} rx={2} fill="#94A3B8" stroke="#475569" strokeWidth={0.8} />
+                <text x={btn.x + 15.5} y={topShoulderY + 80} textAnchor="middle" fontSize="6.4" fontWeight="800" fill="#0F172A" className="select-none">
+                  {btn.lbl}
                 </text>
               </g>
+            ))}
+            <path d={`M 183.5 ${topShoulderY + 85} V ${topShoulderY + 90} H 222.5 V ${topShoulderY + 85}`} fill="none" stroke="#475569" strokeWidth={0.75} />
+            <rect x={191} y={topShoulderY + 86.5} width={24} height={6} fill="#FFFFFF" />
+            <text x={203} y={topShoulderY + 91.2} textAnchor="middle" fontSize="4.8" fontWeight="700" fill="#334155" className="select-none">
+              Config
+            </text>
+            <text x={222.5} y={topShoulderY + 91.2} textAnchor="middle" fontSize="4.6" fontWeight="600" fill="#475569" className="select-none">
+              Reset
+            </text>
+
+            {/* Bottom Terminal Skirt Details: High-Voltage Warning Triangle, V1..Vn Slot & (I1)(I2)(I3) Group Labels */}
+            <polygon
+              points={`13,${botShoulderY + 7} 7,${botShoulderY + 18} 19,${botShoulderY + 18}`}
+              fill="#FFFFFF"
+              stroke="#334155"
+              strokeWidth={0.8}
+            />
+            <text x={13} y={botShoulderY + 16.5} textAnchor="middle" fontSize="6.5" fontWeight="800" fill="#334155" className="select-none">
+              ⚡
+            </text>
+            <rect x={20} y={botShoulderY + 11.2} width={77} height={13} rx={2.5} fill="#E2E8F0" stroke="#94A3B8" strokeWidth={0.7} />
+            {[
+              { lbl: '(I1)', cx: 2.44 * MOD_WIDTH },
+              { lbl: '(I2)', cx: 3.34 * MOD_WIDTH },
+              { lbl: '(I3)', cx: 4.24 * MOD_WIDTH },
+            ].map((grp) => (
+              <text
+                key={grp.lbl}
+                x={grp.cx}
+                y={botShoulderY + 1.5}
+                textAnchor="middle"
+                fontSize="5.2"
+                fontWeight="800"
+                fill="#1E293B"
+                className="select-none font-mono-tabular"
+              >
+                {grp.lbl}
+              </text>
             ))}
           </g>
         ) : (
@@ -2097,95 +2191,615 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
         )
       )}
 
-      {/* S. MOXA MB3170 Modbus Gateway (1.5M = 78px, H=192) */}
-      {component.type === 'MODBUS_GATEWAY' && (
-        <g>
-          <rect x={4} y={bodyTop} width={w - 8} height={bodyH} rx={3} fill="#0F4C5C" stroke="#06283D" strokeWidth={1} />
-          <rect x={7} y={bodyTop + 3} width={w - 14} height={14} rx={1.5} fill="#047857" />
-          <text x={w / 2} y={bodyTop + 12.5} textAnchor="middle" fontSize="6.4" fontWeight="800" fill="#ECFDF5">
-            MOXA MB3170
-          </text>
-          {/* Vertically stacked LEDs on left */}
-          {[
-            { label: 'PWR1', on: isEnergized, color: '#22C55E' },
-            { label: 'PWR2', on: false, color: '#22C55E' },
-            { label: 'RDY', on: isEnergized, color: '#22C55E' },
-            { label: 'ETH', on: isEnergized, color: '#F59E0B' },
-            { label: 'P1', on: isEnergized, color: '#38BDF8' },
-          ].map((led, idx) => (
-            <g key={led.label}>
-              <circle cx={14} cy={bodyTop + 26 + idx * 11} r={2.2} fill={led.on ? led.color : '#334155'} />
-              <text x={20} y={bodyTop + 28 + idx * 11} fontSize="5" fontWeight="700" fill="#CBD5E1">
-                {led.label}
-              </text>
-            </g>
-          ))}
-          {/* Ethernet RJ45 + Vertical DB9 Serial Port */}
-          <rect x={w - 30} y={bodyTop + 24} width={20} height={22} rx={2} fill="#1E293B" stroke="#94A3B8" strokeWidth={0.8} />
-          <rect x={w - 25} y={bodyTop + 29} width={10} height={12} rx={1} fill="#0F172A" />
-          <rect x={w - 29} y={bodyTop + 54} width={18} height={32} rx={3} fill="#CBD5E1" stroke="#475569" strokeWidth={0.8} />
-          <circle cx={w - 20} cy={bodyTop + 59} r={2} fill="#475569" />
-          <circle cx={w - 20} cy={bodyTop + 81} r={2} fill="#475569" />
-          <rect x={w - 24} y={bodyTop + 63} width={8} height={14} rx={1.5} fill="#0F172A" />
-          <text x={w / 2} y={bodyBot - 6} textAnchor="middle" fontSize="5.4" fontWeight="700" fill="#99F6E4">
-            MODBUS TCP/RTU
-          </text>
-        </g>
-      )}
+      {/* S. MOXA MGate MB3170 Modbus Gateway (1.5M = 29×125mm slim portrait front view) */}
+      {component.type === 'MODBUS_GATEWAY' && (() => {
+        const isSlimFront = w <= 115;
+        const rimW = isSlimFront ? 4 : 0;
+        const bezelX = isSlimFront ? 2 + rimW : 4;
+        const bezelW = isSlimFront ? w - rimW * 2 - 4 : w - 8;
+        const bezelCenterX = bezelX + bezelW / 2;
+        const portH = Math.min(22, Math.max(16, Math.round(bodyH * 0.115)));
+        const portW = Math.min(25, Math.max(18, bezelW - 26));
+        const portX = bezelCenterX - portW / 2;
+        const ledBoxH = Math.min(40, Math.max(34, Math.round(bodyH * 0.22)));
+        const badgeY = bodyTop + ledBoxH + 6;
+        const port1Y = badgeY + 21;
+        const port2Y = port1Y + portH + 15;
 
-      {/* T. MOXA EDS-305 5-Port Switch (3M = 156px, H=192, Top-Only Terminals!) */}
-      {component.type === 'ETH_SWITCH' && (
-        <g>
-          <rect x={5} y={bodyTop} width={w - 10} height={bodyH} rx={3} fill="#1E293B" stroke="#0F172A" strokeWidth={1} />
-          <rect x={8} y={bodyTop + 3} width={w - 16} height={14} rx={1.5} fill="#047857" />
-          <text x={w / 2} y={bodyTop + 12.5} textAnchor="middle" fontSize="7.4" fontWeight="800" fill="#FFFFFF">
-            MOXA EDS-305 (5-PORT)
-          </text>
-          {/* Power & Fault LEDs + 6-DIP row */}
-          <circle cx={18} cy={bodyTop + 25} r={2.3} fill={isEnergized ? '#22C55E' : '#475569'} />
-          <text x={24} y={bodyTop + 27} fontSize="5.4" fill="#CBD5E1">
-            P1
-          </text>
-          <circle cx={44} cy={bodyTop + 25} r={2.3} fill={isEnergized ? '#22C55E' : '#475569'} />
-          <text x={50} y={bodyTop + 27} fontSize="5.4" fill="#CBD5E1">
-            P2
-          </text>
-          <circle cx={72} cy={bodyTop + 25} r={2.3} fill="#475569" />
-          <text x={78} y={bodyTop + 27} fontSize="5.4" fill="#CBD5E1">
-            FAULT
-          </text>
-          {/* Mini DIP Switch block */}
-          <rect x={w - 38} y={bodyTop + 20} width={24} height={9} rx={1} fill="#CBD5E1" stroke="#475569" strokeWidth={0.6} />
-          {[0, 1, 2].map((d) => (
-            <rect key={d} x={w - 34 + d * 7} y={bodyTop + 22} width={3.5} height={5} fill="#0F172A" />
-          ))}
-          {/* 5 Vertical Metallic RJ45 Ports spaced cleanly across 156px */}
-          {[0, 1, 2, 3, 4].map((portIdx) => {
-            const col = portIdx % 3;
-            const row = Math.floor(portIdx / 3);
-            const px = 16 + col * 43;
-            const py = bodyTop + 36 + row * 34;
-            return (
-              <g key={portIdx}>
-                <rect x={px} y={py} width={34} height={26} rx={2.5} fill="#CBD5E1" stroke="#64748B" strokeWidth={0.9} />
-                <rect x={px + 6} y={py + 6} width={22} height={14} rx={1.5} fill="#0F172A" />
-                <circle cx={px + 6} cy={py + 3} r={1.6} fill={isEnergized && portIdx < 3 ? '#22C55E' : '#64748B'} />
-                <circle cx={px + 28} cy={py + 3} r={1.6} fill={isEnergized && portIdx < 2 ? '#F59E0B' : '#64748B'} />
-                <text x={px + 17} y={py + 15.5} textAnchor="middle" fontSize="6" fontWeight="700" fill="#94A3B8">
-                  P{portIdx + 1}
+        const topTs = terminals.filter((t) => t.side === 'top');
+        const botTs = terminals.filter((t) => t.side === 'bottom');
+        const topXs = topTs.map((t) => t.slotOffset * MOD_WIDTH);
+        const botXs = botTs.map((t) => t.slotOffset * MOD_WIDTH);
+        const gxTop = topXs.length > 0 ? Math.max(3, Math.min(...topXs) - 8) : 4;
+        const gwTop = topXs.length > 0 ? Math.min(w - gxTop - 3, Math.max(...topXs) - Math.min(...topXs) + 16) : Math.max(36, w - 8);
+        const gxBot = botXs.length > 0 ? Math.max(3, Math.min(...botXs) - 8) : 4;
+        const gwBot = botXs.length > 0 ? Math.min(w - gxBot - 3, Math.max(...botXs) - Math.min(...botXs) + 16) : Math.max(36, w - 8);
+
+        return (
+          <g>
+            {/* Compact Top & Bottom Green Pluggable Euroblock Headers */}
+            {hasTopTerms && (
+              <g>
+                <rect
+                  x={gxTop}
+                  y={1.5}
+                  width={Math.max(36, gwTop)}
+                  height={topShoulderY - 3}
+                  rx={2.5}
+                  fill="#15803D"
+                  stroke="#14532D"
+                  strokeWidth={0.9}
+                />
+                <rect
+                  x={gxTop + 2.5}
+                  y={4}
+                  width={Math.max(30, gwTop - 5)}
+                  height={topShoulderY - 12}
+                  rx={1.5}
+                  fill="#16A34A"
+                  opacity={0.75}
+                />
+              </g>
+            )}
+            {hasBotTerms && (
+              <g>
+                <rect
+                  x={gxBot}
+                  y={botShoulderY + 1.5}
+                  width={Math.max(36, gwBot)}
+                  height={h - botShoulderY - 3}
+                  rx={2.5}
+                  fill="#15803D"
+                  stroke="#14532D"
+                  strokeWidth={0.9}
+                />
+                <rect
+                  x={gxBot + 2.5}
+                  y={botShoulderY + 8}
+                  width={Math.max(30, gwBot - 5)}
+                  height={h - botShoulderY - 12}
+                  rx={1.5}
+                  fill="#16A34A"
+                  opacity={0.75}
+                />
+              </g>
+            )}
+
+            {/* Outer Light-Gray Molded Housing Edge Frame (29mm front silhouette) */}
+            <rect
+              x={2}
+              y={bodyTop}
+              width={w - 4}
+              height={bodyH}
+              rx={2.5}
+              fill="#CBD5E1"
+              stroke="#94A3B8"
+              strokeWidth={0.85}
+            />
+
+            {/* Main Dark Front Bezel (1:1 match to reference photo) */}
+            <rect
+              x={bezelX}
+              y={bodyTop}
+              width={bezelW}
+              height={bodyH}
+              rx={2.2}
+              fill="#111827"
+              stroke="#0F172A"
+              strokeWidth={0.9}
+            />
+
+            {/* Top Stepped Dark LED Block (PWR1, PWR2, RDY, P1) */}
+            <rect
+              x={bezelX + 2}
+              y={bodyTop + 2.5}
+              width={bezelW - 4}
+              height={ledBoxH}
+              rx={1.5}
+              fill="#1E293B"
+            />
+            {[
+              { label: 'PWR1', on: isEnergized, color: '#22C55E' },
+              { label: 'PWR2', on: false, color: '#22C55E' },
+              { label: 'RDY', on: isEnergized, color: '#22C55E' },
+              { label: 'P1', on: isEnergized, color: '#F59E0B' },
+            ].map((led, idx) => {
+              const ly = bodyTop + 9 + idx * ((ledBoxH - 12) / 3);
+              return (
+                <g key={led.label}>
+                  <circle
+                    cx={bezelX + 11}
+                    cy={ly}
+                    r={2.1}
+                    fill={led.on ? led.color : '#334155'}
+                    stroke="#0F172A"
+                    strokeWidth={0.6}
+                  />
+                  <text x={bezelX + 19.5} y={ly + 1.8} fontSize="4.8" fontWeight="700" fill="#CBD5E1" className="font-mono-tabular">
+                    {led.label}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Bright Cyan/Teal MOXA Badge */}
+            <rect
+              x={bezelX + 2.5}
+              y={badgeY}
+              width={bezelW - 5}
+              height={15}
+              rx={1.5}
+              fill="#00B4B8"
+            />
+            <text
+              x={bezelCenterX}
+              y={badgeY + 10.6}
+              textAnchor="middle"
+              fontSize="8.2"
+              fontWeight="900"
+              fill="#FFFFFF"
+              letterSpacing="1"
+            >
+              MOXA
+            </text>
+
+            {/* Stacked Vertical RJ45 Ports: Ethernet 1 & Ethernet 2 */}
+            {[
+              { name: 'Ethernet 1', py: port1Y, active: isEnergized },
+              { name: 'Ethernet 2', py: port2Y, active: false },
+            ].map((port) => (
+              <g key={port.name}>
+                <rect
+                  x={portX}
+                  y={port.py}
+                  width={portW}
+                  height={portH}
+                  rx={2}
+                  fill="#CBD5E1"
+                  stroke="#64748B"
+                  strokeWidth={0.9}
+                />
+                <rect
+                  x={portX + 3.2}
+                  y={port.py + 3.2}
+                  width={portW - 6.4}
+                  height={portH - 6.4}
+                  rx={1.2}
+                  fill="#0F172A"
+                />
+                {/* Gold RJ45 pins & link LEDs */}
+                <rect x={portX + 4.8} y={port.py + portH - 5.6} width={portW - 9.6} height={1.7} fill="#D97706" opacity={0.85} />
+                <circle cx={portX + 4.8} cy={port.py + 4.8} r={1.2} fill={port.active ? '#22C55E' : '#475569'} />
+                <circle cx={portX + portW - 4.8} cy={port.py + 4.8} r={1.2} fill={port.active ? '#F59E0B' : '#475569'} />
+                <text
+                  x={bezelCenterX}
+                  y={port.py + portH + 7.8}
+                  textAnchor="middle"
+                  fontSize="4.9"
+                  fontWeight="600"
+                  fill="#CBD5E1"
+                >
+                  {port.name}
                 </text>
               </g>
-            );
-          })}
-          {/* Bottom chassis ventilation slots (no bottom screw terminals on EDS-305!) */}
-          {[0, 1, 2].map((i) => (
-            <rect key={i} x={14} y={bodyBot - 24 + i * 6} width={w - 28} height={2.5} rx={1} fill="#334155" />
-          ))}
-          <text x={w / 2} y={bodyBot - 3} textAnchor="middle" fontSize="5.4" fontWeight="600" fill="#94A3B8">
-            12/24/48VDC · IP30 FANLESS
-          </text>
-        </g>
-      )}
+            ))}
+
+            {/* Bottom MGate MB3170 Label on Bezel */}
+            <text
+              x={bezelCenterX}
+              y={bodyBot - 13}
+              textAnchor="middle"
+              fontSize="5.8"
+              fontWeight="700"
+              fontStyle="italic"
+              fill="#E2E8F0"
+            >
+              MGate
+            </text>
+            <text
+              x={bezelCenterX}
+              y={bodyBot - 4.5}
+              textAnchor="middle"
+              fontSize="6.2"
+              fontWeight="800"
+              fill="#FFFFFF"
+            >
+              MB3170
+            </text>
+          </g>
+        );
+      })()}
+
+      {/* T. MOXA EDS-205 (25×100mm, 1M) & MOXA EDS-305 (54×135mm, 3M) Industrial Ethernet Switches */}
+      {component.type === 'ETH_SWITCH' && (() => {
+        const isEds205 =
+          component.catalogId === 'cat-moxa-eds205' ||
+          component.series?.includes('EDS-205') ||
+          w <= 72;
+
+        if (isEds205) {
+          const finW = 6;
+          const faceX = 3 + finW;
+          const faceW = w - faceX - 2.5;
+          const portW = Math.min(25, Math.max(16, faceW - 14));
+          const portH = Math.min(20, Math.max(14, Math.floor((bodyH - 42) / 5.7)));
+          const portGap = 3.2;
+          const portsTopY = bodyTop + 26;
+          const portX = faceX + faceW - portW - 3.5;
+
+          return (
+            <g>
+              {/* Top Green 3-Pin Phoenix Power/Ground Block (V+, V-, FG) */}
+              {hasTopTerms && (
+                <g>
+                  <rect
+                    x={4}
+                    y={1.5}
+                    width={w - 8}
+                    height={topShoulderY - 3}
+                    rx={2.5}
+                    fill="#15803D"
+                    stroke="#14532D"
+                    strokeWidth={0.9}
+                  />
+                  <rect
+                    x={6}
+                    y={3.5}
+                    width={w - 12}
+                    height={topShoulderY - 9}
+                    rx={1.5}
+                    fill="#16A34A"
+                    opacity={0.72}
+                  />
+                </g>
+              )}
+
+              {/* Left Slim Ribbed Metallic Cooling Fins (Matching Photo 2 Reference) */}
+              <rect
+                x={2.5}
+                y={bodyTop}
+                width={finW}
+                height={bodyH}
+                rx={1.2}
+                fill="#475569"
+                stroke="#334155"
+                strokeWidth={0.7}
+              />
+              {Array.from({ length: Math.max(8, Math.floor(bodyH / 4.5)) }).map((_, i) => (
+                <line
+                  key={i}
+                  x1={3}
+                  y1={bodyTop + 3.5 + i * 4.5}
+                  x2={2.5 + finW - 0.5}
+                  y2={bodyTop + 3.5 + i * 4.5}
+                  stroke="#64748B"
+                  strokeWidth={0.75}
+                />
+              ))}
+
+              {/* Main Narrow Dark Anthracite Front Faceplate */}
+              <rect
+                x={faceX}
+                y={bodyTop}
+                width={faceW}
+                height={bodyH}
+                rx={1.5}
+                fill="#27272A"
+                stroke="#0F172A"
+                strokeWidth={0.9}
+              />
+
+              {/* Top Cyan/Teal MOXA Badge */}
+              <rect
+                x={faceX + 2.5}
+                y={bodyTop + 3.5}
+                width={faceW - 5}
+                height={11.5}
+                rx={1.2}
+                fill="#00B4B8"
+              />
+              <text
+                x={faceX + faceW / 2}
+                y={bodyTop + 11.4}
+                textAnchor="middle"
+                fontSize="6.6"
+                fontWeight="900"
+                fill="#FFFFFF"
+                letterSpacing="0.8"
+              >
+                MOXA
+              </text>
+
+              {/* Power LED 'P' below MOXA badge */}
+              <circle
+                cx={faceX + 7}
+                cy={bodyTop + 20}
+                r={2}
+                fill={isEnergized ? '#EAB308' : '#3F3F46'}
+                stroke="#0F172A"
+                strokeWidth={0.5}
+              />
+              <text x={faceX + 12.5} y={bodyTop + 21.8} fontSize="4.6" fontWeight="700" fill="#CBD5E1">
+                P
+              </text>
+
+              {/* 5 Vertically Stacked RJ45 Ports (5 at top -> 1 at bottom, Photo 2) */}
+              {[5, 4, 3, 2, 1].map((portNum, idx) => {
+                const py = portsTopY + idx * (portH + portGap);
+                const active = isEnergized && portNum >= 2;
+                return (
+                  <g key={portNum}>
+                    <text
+                      x={faceX + 4.8}
+                      y={py + portH / 2 + 2.2}
+                      textAnchor="middle"
+                      fontSize="5.4"
+                      fontWeight="800"
+                      fill="#E2E8F0"
+                      className="font-mono-tabular"
+                    >
+                      {portNum}
+                    </text>
+                    <rect
+                      x={portX}
+                      y={py}
+                      width={portW}
+                      height={portH}
+                      rx={1.5}
+                      fill="#94A3B8"
+                      stroke="#475569"
+                      strokeWidth={0.7}
+                    />
+                    <rect
+                      x={portX + 2.8}
+                      y={py + 2.5}
+                      width={portW - 5.6}
+                      height={portH - 5}
+                      rx={1}
+                      fill="#0F172A"
+                    />
+                    <rect x={portX + 4.5} y={py + portH - 4.8} width={portW - 9} height={1.4} fill="#D97706" opacity={0.85} />
+                    <circle cx={portX + portW - 4.2} cy={py + 4} r={1.2} fill={active ? '#22C55E' : '#334155'} />
+                    <circle cx={portX + portW - 4.2} cy={py + portH - 4.2} r={1.2} fill={active ? '#F59E0B' : '#334155'} />
+                  </g>
+                );
+              })}
+
+              {/* Bottom Model Caption */}
+              <text
+                x={faceX + faceW / 2}
+                y={bodyBot - 4.5}
+                textAnchor="middle"
+                fontSize="5.2"
+                fontWeight="800"
+                fill="#E2E8F0"
+                className="font-mono-tabular"
+              >
+                EDS-205
+              </text>
+            </g>
+          );
+        }
+        const finW = 10;
+        const faceX = 4 + finW;
+        const faceW = w - faceX - 4;
+        const blueW = Math.round(faceW * 0.56);
+        const topDeckH = 18;
+        const faceTop = bodyTop + topDeckH;
+        const faceBot = bodyBot;
+        const portW = Math.min(34, Math.max(22, Math.round(faceW * 0.25)));
+        const portH = Math.min(30, Math.max(20, Math.round((faceBot - faceTop) * 0.165)));
+        const colLeftX = faceX + 18;
+        const colRightX = colLeftX + portW + 12;
+        const row5Y = faceTop + Math.round((faceBot - faceTop) * 0.42);
+        const row34Y = row5Y + portH + 9;
+        const row12Y = row34Y + portH + 7;
+
+        const renderRj45 = (portNum: number, px: number, py: number, labelSide: 'left' | 'right', active: boolean) => (
+          <g key={portNum}>
+            <rect
+              x={px}
+              y={py}
+              width={portW}
+              height={portH}
+              rx={2}
+              fill="#CBD5E1"
+              stroke="#64748B"
+              strokeWidth={0.9}
+            />
+            <rect
+              x={px + 4}
+              y={py + 4}
+              width={portW - 8}
+              height={portH - 8}
+              rx={1.2}
+              fill="#0F172A"
+            />
+            <rect x={px + 6} y={py + portH - 7} width={portW - 12} height={1.8} fill="#D97706" opacity={0.85} />
+            <circle cx={px + 5.5} cy={py + 5} r={1.4} fill={active ? '#22C55E' : '#475569'} />
+            <circle cx={px + portW - 5.5} cy={py + 5} r={1.4} fill={active ? '#F59E0B' : '#475569'} />
+            <text
+              x={labelSide === 'left' ? px - 5.5 : px + portW + 5.5}
+              y={py + portH / 2 + 2.5}
+              textAnchor="middle"
+              fontSize="6.6"
+              fontWeight="800"
+              fill="#E2E8F0"
+              className="font-mono-tabular"
+            >
+              {portNum}
+            </text>
+          </g>
+        );
+
+        return (
+          <g>
+            {/* Top Green 6-Pin Phoenix Terminal Block + Chassis Ground Screw Pad */}
+            {hasTopTerms && (
+              <g>
+                <rect
+                  x={10}
+                  y={1.5}
+                  width={Math.max(60, w * 0.72)}
+                  height={topShoulderY - 3}
+                  rx={3}
+                  fill="#15803D"
+                  stroke="#14532D"
+                  strokeWidth={1}
+                />
+                <rect
+                  x={w * 0.78}
+                  y={2}
+                  width={Math.max(18, w * 0.18)}
+                  height={topShoulderY - 4}
+                  rx={2.5}
+                  fill="#334155"
+                  stroke="#64748B"
+                  strokeWidth={0.8}
+                />
+              </g>
+            )}
+
+            {/* Left Brushed Aluminum Ribbed Heatsink Edge (Matching Photo 2) */}
+            <rect
+              x={3}
+              y={bodyTop}
+              width={finW}
+              height={bodyH}
+              rx={1.5}
+              fill="#CBD5E1"
+              stroke="#94A3B8"
+              strokeWidth={0.8}
+            />
+            {Array.from({ length: Math.max(8, Math.floor(bodyH / 6)) }).map((_, i) => (
+              <line
+                key={i}
+                x1={3.5}
+                y1={bodyTop + 4 + i * 6}
+                x2={3 + finW - 0.5}
+                y2={bodyTop + 4 + i * 6}
+                stroke="#94A3B8"
+                strokeWidth={0.9}
+              />
+            ))}
+
+            {/* Top Dark Metallic Deck with Blue DIP Switch (1-5 PORT ALARM) */}
+            <rect
+              x={faceX}
+              y={bodyTop}
+              width={faceW}
+              height={topDeckH}
+              fill="#1E293B"
+              stroke="#0F172A"
+              strokeWidth={0.8}
+            />
+            <rect
+              x={faceX + 8}
+              y={bodyTop + 3.5}
+              width={44}
+              height={11}
+              rx={1.2}
+              fill="#0284C7"
+              stroke="#38BDF8"
+              strokeWidth={0.6}
+            />
+            {[0, 1, 2, 3, 4].map((d) => (
+              <rect key={d} x={faceX + 12 + d * 7.8} y={bodyTop + 5.5} width={4} height={6.5} rx={0.6} fill="#F8FAFC" />
+            ))}
+            <text x={faceX + 58} y={bodyTop + 10.5} fontSize="4.6" fontWeight="700" fill="#94A3B8">
+              ON · DIP 1-5 PORT ALARM
+            </text>
+
+            {/* Main Dark Charcoal Front Chassis */}
+            <rect
+              x={faceX}
+              y={faceTop}
+              width={faceW}
+              height={faceBot - faceTop}
+              rx={1.5}
+              fill="#18181B"
+              stroke="#0F172A"
+              strokeWidth={0.9}
+            />
+
+            {/* Signature Moxa Diagonal Blue Split Strip on Left (Matching Photo 2) */}
+            <path
+              d={`M ${faceX} ${faceTop + 14} L ${faceX + faceW} ${faceTop} L ${faceX + faceW} ${faceTop + 16} L ${faceX + blueW} ${faceTop + 29} L ${faceX + blueW} ${faceBot} L ${faceX} ${faceBot} Z`}
+              fill="#0284C7"
+            />
+
+            {/* Top MOXA Logo */}
+            <text
+              x={faceX + 34}
+              y={faceTop + 21}
+              textAnchor="middle"
+              fontSize="10.5"
+              fontWeight="900"
+              fill="#FFFFFF"
+              letterSpacing="1"
+            >
+              MOXA
+            </text>
+
+            {/* Vertical "EtherDevice Switch" Text on Right Dark Column */}
+            <text
+              x={faceX + faceW - 10}
+              y={faceTop + 72}
+              textAnchor="middle"
+              fontSize="7"
+              fontWeight="600"
+              fill="#CBD5E1"
+              transform={`rotate(-90 ${faceX + faceW - 10} ${faceTop + 72})`}
+            >
+              EtherDevice Switch
+            </text>
+
+            {/* Status LEDs on Blue Strip (PWR1, PWR2, FAULT) */}
+            {[
+              { label: 'PWR1', on: isEnergized, color: '#22C55E' },
+              { label: 'PWR2', on: false, color: '#22C55E' },
+              { label: 'FAULT', on: false, color: '#F59E0B' },
+            ].map((led, idx) => {
+              const ly = faceTop + 37 + idx * 12.5;
+              return (
+                <g key={led.label}>
+                  <circle cx={faceX + 16} cy={ly} r={2.3} fill={led.on ? led.color : '#334155'} stroke="#0F172A" strokeWidth={0.5} />
+                  <text x={faceX + 23} y={ly + 1.8} fontSize="5.4" fontWeight="700" fill="#E0F2FE">
+                    {led.label}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* 5 Ethernet Ports matching Photo 2 layout: Port 5 solo above 2x2 (3,4 / 1,2) */}
+            {renderRj45(5, colLeftX, row5Y, 'left', isEnergized)}
+            {renderRj45(3, colLeftX, row34Y, 'left', isEnergized)}
+            {renderRj45(4, colRightX, row34Y, 'right', isEnergized)}
+            {renderRj45(1, colLeftX, row12Y, 'left', isEnergized)}
+            {renderRj45(2, colRightX, row12Y, 'right', false)}
+
+            {/* Tiny 100M / 10M port speed marks */}
+            <text x={colRightX + portW + 1} y={row34Y + portH + 3} fontSize="4" fontWeight="700" fill="#F59E0B">
+              100M
+            </text>
+            <text x={colRightX + portW + 1} y={row12Y + portH + 2} fontSize="4" fontWeight="700" fill="#38BDF8">
+              10M
+            </text>
+
+            {/* Bottom EDS-305 model caption */}
+            <text
+              x={faceX + 24}
+              y={faceBot - 5}
+              textAnchor="middle"
+              fontSize="6.4"
+              fontWeight="800"
+              fill="#FFFFFF"
+            >
+              EDS-305
+            </text>
+          </g>
+        );
+      })()}
 
       {/* U. Omron G2RV-SR700 Ultra-Slim 0.5M Interface Relay (26px wide!) */}
       {component.type === 'RELAY_INTERFACE' && (
@@ -2330,7 +2944,7 @@ export const DinComponentSvg: React.FC<DinComponentSvgProps> = ({
             side={term.side}
             hasTwoTier={hasTwoTier}
             density={density}
-            darkHousing={isDarkBody}
+            darkHousing={isDarkBody || component.type === 'MODBUS_GATEWAY'}
             energized={tState?.energized ?? false}
             faulted={tState?.faulted ?? false}
             isHovered={hoveredTerminalKey === key}
@@ -2498,19 +3112,35 @@ export const ComponentThumbnailSvg: React.FC<{ item: CatalogItem }> = ({ item })
         </>
       ) : item.type === 'MODBUS_GATEWAY' ? (
         <>
-          <rect x="9" y="6" width="18" height="22" rx="1.5" fill="#0F4C5C" stroke="#065F46" strokeWidth="0.7" />
-          <rect x="18" y="10" width="6" height="6" rx="0.8" fill="#0F172A" />
-          <rect x="19" y="18" width="5" height="7" rx="1" fill="#CBD5E1" />
-          <circle cx="13" cy="12" r="1.3" fill="#22C55E" />
-          <circle cx="13" cy="16" r="1.3" fill="#F59E0B" />
+          <rect x="11" y="3.5" width="14" height="3" rx="0.7" fill="#16A34A" />
+          <rect x="10" y="6.5" width="16" height="20.5" rx="1.2" fill="#111827" stroke="#94A3B8" strokeWidth="0.7" />
+          <rect x="11.5" y="11" width="13" height="2.8" rx="0.5" fill="#00B4B8" />
+          <rect x="14.5" y="15.5" width="7" height="3.8" rx="0.6" fill="#CBD5E1" />
+          <rect x="14.5" y="20.5" width="7" height="3.8" rx="0.6" fill="#CBD5E1" />
+          <rect x="11" y="27" width="14" height="3" rx="0.7" fill="#16A34A" />
         </>
       ) : item.type === 'ETH_SWITCH' ? (
-        <>
-          <rect x="4" y="7" width="28" height="20" rx="1.5" fill="#1E293B" stroke="#047857" strokeWidth="0.7" />
-          {[0, 1, 2, 3, 4].map((p) => (
-            <rect key={p} x={6 + (p % 3) * 8.5} y={p < 3 ? 12 : 20} width="6.5" height="5.5" rx="0.8" fill="#CBD5E1" />
-          ))}
-        </>
+        item.id === 'cat-moxa-eds205' ? (
+          <>
+            <rect x="13" y="3.5" width="10" height="3" rx="0.7" fill="#16A34A" />
+            <rect x="11" y="6.5" width="14" height="21" rx="1.2" fill="#27272A" stroke="#64748B" strokeWidth="0.7" />
+            <rect x="12.5" y="7.5" width="11" height="2.6" rx="0.5" fill="#00B4B8" />
+            {[11.5, 14.5, 17.5, 20.5, 23.5].map((py) => (
+              <rect key={py} x="15" y={py} width="7" height="2.2" rx="0.5" fill="#CBD5E1" />
+            ))}
+          </>
+        ) : (
+          <>
+            <rect x="7" y="3.5" width="18" height="3" rx="0.8" fill="#16A34A" />
+            <rect x="6" y="6.5" width="24" height="21" rx="1.5" fill="#18181B" stroke="#64748B" strokeWidth="0.7" />
+            <rect x="6" y="6.5" width="13" height="21" rx="1" fill="#0284C7" />
+            <rect x="9" y="13" width="6" height="4" rx="0.6" fill="#CBD5E1" />
+            <rect x="9" y="18.5" width="6" height="3.8" rx="0.6" fill="#CBD5E1" />
+            <rect x="17" y="18.5" width="6" height="3.8" rx="0.6" fill="#CBD5E1" />
+            <rect x="9" y="23" width="6" height="3.8" rx="0.6" fill="#CBD5E1" />
+            <rect x="17" y="23" width="6" height="3.8" rx="0.6" fill="#CBD5E1" />
+          </>
+        )
       ) : item.type === 'SPD' ? (
         <>
           <rect x="4" y="7" width="28" height="20" rx="1.5" fill="#334155" />

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ClipboardList, Download, FileSpreadsheet, Printer, Tag, Zap } from 'lucide-react';
+import { ArrowLeft, ClipboardList, Download, FileSpreadsheet, Printer, Tag, Upload, Zap } from 'lucide-react';
 import { BRAND_META } from '../data/catalog.ts';
 import type { PanelProject, SimulationResult } from '../types/panel.ts';
 
@@ -7,12 +7,14 @@ interface ExportSheetViewProps {
   project: PanelProject;
   simulation: SimulationResult;
   onBack: () => void;
+  onImportJson?: () => void;
 }
 
 export const ExportSheetView: React.FC<ExportSheetViewProps> = ({
   project,
   simulation,
   onBack,
+  onImportJson,
 }) => {
   const [pageMode, setPageMode] = useState<'Auto' | 'A4 landscape' | 'A4 portrait'>('Auto');
   const [section, setSection] = useState<'all' | 'bom' | 'labels'>('all');
@@ -143,6 +145,17 @@ export const ExportSheetView: React.FC<ExportSheetViewProps> = ({
             <Download className="w-3.5 h-3.5 text-slate-500" />
             Export JSON
           </button>
+
+          {onImportJson && (
+            <button
+              type="button"
+              onClick={onImportJson}
+              className="px-3 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-700 flex items-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5 text-indigo-600" />
+              Import JSON
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

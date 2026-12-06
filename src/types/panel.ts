@@ -201,6 +201,8 @@ export interface WireConnection {
   wireType: WireType;
   crossSectionMm2: number;
   label?: string;
+  routeToNearestDuct?: boolean;
+  waypoints?: Array<{ x: number; y: number }>;
 }
 
 export interface CableDuct {
@@ -239,6 +241,7 @@ export interface PanelSettings {
   faultMode: 'PSCC at origin' | 'Measured Ze';
   ikOriginKa: number;
   zeOhm: number;
+  routeToNearestDucting?: boolean;
 }
 
 export interface PlcRung {

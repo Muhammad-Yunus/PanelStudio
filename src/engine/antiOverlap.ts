@@ -73,6 +73,8 @@ export function getCatalogItemHeightPx(item: {
 }
 
 export const DOOR_PILOT_SIZE_PX = 54;
+export const DOOR_PANEL_GAP_PX = 18;
+export const DOOR_PANEL_WIDTH_PX = 90;
 
 export function isPanelDoorMounted(
   comp: Partial<Pick<PanelComponent, 'mountType' | 'type'>>
@@ -80,27 +82,89 @@ export function isPanelDoorMounted(
   return comp.mountType === 'panel_door' || comp.type === 'INDICATOR';
 }
 
+export function getDoorPanelDefaultPosition(
+  bounds: ActivePanelBounds,
+  fallbackIndex = 0
+): { x: number; y: number } {
+  const rowsPerCol = Math.max(1, Math.floor((bounds.h - 24) / 84));
+  const col = Math.floor(fallbackIndex / rowsPerCol);
+  const row = fallbackIndex % rowsPerCol;
+  const x = Math.round(bounds.widthPx + DOOR_PANEL_GAP_PX + 18 + col * 76);
+  const y = Math.round(bounds.y + 18 + row * 84);
+  return { x, y };
+}
+
+export function clampDoorMountedPosition(
+  rawX: number,
+  rawY: number,
+  bounds: ActivePanelBounds
+): { x: number; y: number } {
+  const extMinX = -220;
+  const extMaxX = bounds.widthPx + 340;
+  const extMinY = -160;
+  const extMaxY = bounds.heightPx + 160;
+  let x = Math.round(Math.max(extMinX, Math.min(extMaxX, rawX)));
+  let y = Math.round(Math.max(extMinY, Math.min(extMaxY, rawY)));
+
+  // Keep door-mounted pilot lamps strictly OUTSIDE the enclosure box
+  const enclosureBox: Rect = {
+    x: -4,
+    y: -4,
+    w: bounds.widthPx + 8,
+    h: bounds.heightPx + 8,
+  };
+  const lampRect: Rect = {
+    x,
+    y,
+    w: DOOR_PILOT_SIZE_PX,
+    h: DOOR_PILOT_SIZE_PX,
+  };
+  if (rectsOverlap(lampRect, enclosureBox)) {
+    const leftX = -18 - DOOR_PILOT_SIZE_PX;
+    const rightX = bounds.widthPx + DOOR_PANEL_GAP_PX + 18;
+    const topY = -18 - DOOR_PILOT_SIZE_PX;
+    const bottomY = bounds.heightPx + 18;
+    const candidates = [
+      { dist: Math.abs(x - rightX), nx: rightX, ny: y },
+      { dist: Math.abs(x - leftX), nx: leftX, ny: y },
+      { dist: Math.abs(y - topY), nx: x, ny: topY },
+      { dist: Math.abs(y - bottomY), nx: x, ny: bottomY },
+    ];
+    candidates.sort((a, b) => a.dist - b.dist);
+    x = Math.round(candidates[0].nx);
+    y = Math.round(candidates[0].ny);
+  }
+  return { x, y };
+}
+
 export function getDoorMountedComponentPosition(
   comp: Pick<PanelComponent, 'mountX' | 'mountY' | 'positionMod'>,
   bounds: ActivePanelBounds,
   fallbackIndex = 0
 ): { x: number; y: number } {
-  const minX = bounds.x + 8;
-  const maxX = Math.max(minX, bounds.right - DOOR_PILOT_SIZE_PX - 8);
-  const minY = bounds.y + 8;
-  const maxY = Math.max(minY, bounds.bottom - DOOR_PILOT_SIZE_PX - 8);
-  const rawX =
-    typeof comp.mountX === 'number' && Number.isFinite(comp.mountX)
-      ? comp.mountX
-      : Math.max(minX, bounds.right - 72 - fallbackIndex * 66);
-  const rawY =
-    typeof comp.mountY === 'number' && Number.isFinite(comp.mountY)
-      ? comp.mountY
-      : bounds.y + 10;
-  return {
-    x: Math.round(Math.max(minX, Math.min(maxX, rawX))),
-    y: Math.round(Math.max(minY, Math.min(maxY, rawY))),
-  };
+  if (
+    typeof comp.mountX === 'number' &&
+    Number.isFinite(comp.mountX) &&
+    typeof comp.mountY === 'number' &&
+    Number.isFinite(comp.mountY)
+  ) {
+    const enclosureBox: Rect = {
+      x: -4,
+      y: -4,
+      w: bounds.widthPx + 8,
+      h: bounds.heightPx + 8,
+    };
+    const candidate: Rect = {
+      x: comp.mountX,
+      y: comp.mountY,
+      w: DOOR_PILOT_SIZE_PX,
+      h: DOOR_PILOT_SIZE_PX,
+    };
+    if (!rectsOverlap(candidate, enclosureBox)) {
+      return clampDoorMountedPosition(comp.mountX, comp.mountY, bounds);
+    }
+  }
+  return getDoorPanelDefaultPosition(bounds, fallbackIndex);
 }
 
 export function getDoorMountedRect(
@@ -225,10 +289,7 @@ export function computeMinRequiredPanelMm(
 
   for (const comp of project.components) {
     if (isPanelDoorMounted(comp)) {
-      if (typeof comp.mountX === 'number' && typeof comp.mountY === 'number') {
-        maxRightPx = Math.max(maxRightPx, comp.mountX + DOOR_PILOT_SIZE_PX);
-        maxBottomPx = Math.max(maxBottomPx, comp.mountY + DOOR_PILOT_SIZE_PX);
-      }
+      // Door-mounted devices sit outside the enclosure on the panel door; never inflate internal backplate size
       continue;
     }
     const rail = project.rails.find((r) => r.id === comp.railId);
@@ -1028,18 +1089,9 @@ export function checkPanelBoundaryOverflows(project: PartialProjectLayout): Boun
     }
   }
 
-  let doorIdx = 0;
   for (const comp of project.components) {
     if (isPanelDoorMounted(comp)) {
-      const rect = getDoorMountedRect(comp, bounds, doorIdx++);
-      if (!isRectInsideBounds(rect, bounds)) {
-        items.push({
-          entityKind: 'component',
-          id: comp.id,
-          label: comp.name,
-          reason: `Pilot lamp «${comp.name}» overflows active panel enclosure bounds (${bounds.widthMm}×${bounds.heightMm}mm).`,
-        });
-      }
+      // Exterior door-mounted devices live outside the internal backplate enclosure bounds
       continue;
     }
     const rail = project.rails.find((r) => r.id === comp.railId);
@@ -1971,15 +2023,8 @@ export function applySelectionGroupMove(
     if (!orig) return c;
     if (isPanelDoorMounted(c)) {
       const origDoor = getDoorMountedComponentPosition(orig, bounds);
-      const nextX = Math.max(
-        bounds.x + 4,
-        Math.min(bounds.right - DOOR_PILOT_SIZE_PX - 4, Math.round(origDoor.x + dxPx))
-      );
-      const nextY = Math.max(
-        bounds.y + 4,
-        Math.min(bounds.bottom - DOOR_PILOT_SIZE_PX - 4, Math.round(origDoor.y + dyPx))
-      );
-      return { ...c, mountType: 'panel_door' as const, mountX: nextX, mountY: nextY };
+      const clamped = clampDoorMountedPosition(origDoor.x + dxPx, origDoor.y + dyPx, bounds);
+      return { ...c, mountType: 'panel_door' as const, mountX: clamped.x, mountY: clamped.y };
     }
     const rail = project.rails.find((r) => r.id === orig.railId);
     if (!rail) return c;

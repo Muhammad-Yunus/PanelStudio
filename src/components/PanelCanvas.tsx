@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Columns3, Flag, Maximize2, Minus, Plus, Route, Wrench, Zap } from 'lucide-react';
 import {
+  clampDoorMountedPosition,
+  DOOR_PANEL_GAP_PX,
+  DOOR_PANEL_WIDTH_PX,
   DOOR_PILOT_SIZE_PX,
   findNearestFreeSlotOnRail,
   getActivePanelBounds,
@@ -27,7 +30,11 @@ import {
   getCableTerminalCoords,
   getFieldCableSheathWidthPx,
 } from '../engine/cables.ts';
-import { getBusbarKindSpec } from '../engine/smartWiring.ts';
+import {
+  getBusbarKindSpec,
+  isDoorExternalWire,
+  isExternalWire,
+} from '../engine/smartWiring.ts';
 import { isIssueAutoFixable } from '../engine/panelAutoFix.ts';
 import type {
   BusbarBlock,
@@ -88,6 +95,7 @@ interface PanelCanvasProps {
   onToggleBreaker: (id: string) => void;
   onTestRcd: (id: string) => void;
   onCreateWire: (wire: Omit<WireConnection, 'id'>) => void;
+  onUpdateWire: (id: string, patch: Partial<WireConnection>) => void;
   onDeleteWire: (id: string) => void;
 }
 
@@ -344,6 +352,369 @@ function clampWirePoint(
   };
 }
 
+function isPointOutsideBounds(
+  pt: { x: number; y: number },
+  bounds?: ActivePanelBounds
+): boolean {
+  if (!bounds) return false;
+  return (
+    pt.x < bounds.x - 4 ||
+    pt.x > bounds.right + 4 ||
+    pt.y < bounds.y - 4 ||
+    pt.y > bounds.bottom + 4
+  );
+}
+
+interface ExternalDoorRouteResult {
+  pathD: string;
+  grommetPt?: { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' };
+}
+
+function findBestHorizontalDuctForSpan(
+  yRef: number,
+  x1: number,
+  x2: number,
+  ducts: CableDuct[],
+  componentRects: BoxRect[] = []
+): CableDuct | null {
+  const hDucts = ducts.filter((d) => d.orientation === 'horizontal');
+  if (hDucts.length === 0) return null;
+  const minX = Math.min(x1, x2);
+  const maxX = Math.max(x1, x2);
+  const spanning = hDucts.filter(
+    (d) => d.x - 36 <= minX && d.x + d.lengthPx + 36 >= maxX
+  );
+  const pool = spanning.length > 0 ? spanning : hDucts;
+  return pool.reduce((best, curr) => {
+    const bMidY = best.y + DUCT_WIDTH_PX / 2;
+    const cMidY = curr.y + DUCT_WIDTH_PX / 2;
+    const bHits = segmentHitsComponentRects(x1, yRef, x1, bMidY, componentRects) ? 1 : 0;
+    const cHits = segmentHitsComponentRects(x1, yRef, x1, cMidY, componentRects) ? 1 : 0;
+    if (bHits !== cHits) return cHits < bHits ? curr : best;
+    return Math.abs(cMidY - yRef) < Math.abs(bMidY - yRef) ? curr : best;
+  });
+}
+
+function computeExternalDoorWireRoute(
+  p1: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right'; tier?: 0 | 1 },
+  p2: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right'; tier?: 0 | 1 },
+  wireIndex: number,
+  ducts: CableDuct[] = [],
+  bounds?: ActivePanelBounds,
+  componentRects: BoxRect[] = []
+): ExternalDoorRouteResult {
+  const r = 7;
+  const dir1 = p1.exitDir ?? (p1.side === 'bottom' ? 'down' : 'up');
+  const dir2 = p2.exitDir ?? (p2.side === 'bottom' ? 'down' : 'up');
+  const p1Out = isPointOutsideBounds(p1, bounds);
+  const p2Out = isPointOutsideBounds(p2, bounds);
+
+  // Case 1: Both endpoints are already outside the enclosure (e.g. door-to-door jumper)
+  if ((p1Out && p2Out) || !bounds) {
+    const off1 = p1.y + (dir1 === 'down' ? 14 + (wireIndex % 3) * 3 : -14 - (wireIndex % 3) * 3);
+    const off2 = p2.y + (dir2 === 'down' ? 14 + (wireIndex % 3) * 3 : -14 - (wireIndex % 3) * 3);
+    const pts: Array<{ x: number; y: number }> = [{ x: p1.x, y: p1.y }];
+    if (Math.abs(p1.x - p2.x) <= 2 && dir1 !== dir2) {
+      pts.push({ x: p2.x, y: p2.y });
+    } else if (Math.abs(off1 - off2) <= 4) {
+      pts.push({ x: p1.x, y: off1 });
+      pts.push({ x: p2.x, y: off1 });
+      pts.push({ x: p2.x, y: p2.y });
+    } else {
+      const corridorX = Math.max(p1.x, p2.x) + 32 + (wireIndex % 4) * 4;
+      pts.push({ x: p1.x, y: off1 });
+      pts.push({ x: corridorX, y: off1 });
+      pts.push({ x: corridorX, y: off2 });
+      pts.push({ x: p2.x, y: off2 });
+      pts.push({ x: p2.x, y: p2.y });
+    }
+    return { pathD: roundSmoothPoints(pts, r) };
+  }
+
+  // Case 2: One endpoint is internal (pInt) and one endpoint is external on the Panel Door (pExt)
+  const reverse = p1Out && !p2Out;
+  const pInt = reverse ? p2 : p1;
+  const pExt = reverse ? p1 : p2;
+  const dirInt = reverse ? dir2 : dir1;
+  const dirExt = reverse ? dir1 : dir2;
+
+  // Choose nearest enclosure wall toward pExt
+  let wallSide: 'left' | 'right' | 'top' | 'bottom' = 'right';
+  if (pExt.x >= bounds.right && pExt.y >= -48 && pExt.y <= bounds.heightPx + 48) {
+    wallSide = 'right';
+  } else if (pExt.x <= bounds.x && pExt.y >= -48 && pExt.y <= bounds.heightPx + 48) {
+    wallSide = 'left';
+  } else if (pExt.y <= bounds.y) {
+    wallSide = 'top';
+  } else if (pExt.y >= bounds.bottom) {
+    wallSide = 'bottom';
+  } else {
+    const dists: Array<{ side: 'left' | 'right' | 'top' | 'bottom'; d: number }> = [
+      { side: 'right', d: Math.abs(pExt.x - bounds.widthPx) },
+      { side: 'left', d: Math.abs(pExt.x - 0) },
+      { side: 'top', d: Math.abs(pExt.y - 0) },
+      { side: 'bottom', d: Math.abs(pExt.y - bounds.heightPx) },
+    ];
+    dists.sort((a, b) => a.d - b.d);
+    wallSide = dists[0].side;
+  }
+
+  const pts: Array<{ x: number; y: number }> = [{ x: pInt.x, y: pInt.y }];
+  let grommetPt: { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' };
+
+  if (wallSide === 'right' || wallSide === 'left') {
+    const isRight = wallSide === 'right';
+    const wallX = isRight ? bounds.widthPx : 0;
+    const vDucts = ducts.filter((d) => d.orientation === 'vertical');
+    const edgeVDuct =
+      vDucts.length > 0
+        ? vDucts.reduce((best, curr) => {
+            const bestDist = Math.abs((best.x + DUCT_WIDTH_PX / 2) - (isRight ? bounds.right : bounds.x));
+            const currDist = Math.abs((curr.x + DUCT_WIDTH_PX / 2) - (isRight ? bounds.right : bounds.x));
+            return currDist < bestDist ? curr : best;
+          })
+        : null;
+    const useEdgeDuct =
+      edgeVDuct &&
+      (isRight
+        ? edgeVDuct.x + DUCT_WIDTH_PX / 2 >= bounds.right - 96
+        : edgeVDuct.x + DUCT_WIDTH_PX / 2 <= bounds.x + 96);
+    const defaultRiserX = isRight
+      ? bounds.right - 10 - (wireIndex % 4) * 3.5
+      : bounds.x + 10 + (wireIndex % 4) * 3.5;
+    let riserX = useEdgeDuct
+      ? edgeVDuct.x + 9 + (wireIndex % 6) * 4.5
+      : defaultRiserX;
+    riserX = Math.max(bounds.x + 8, Math.min(bounds.right - 8, riserX));
+
+    const grommetY = Math.round(
+      Math.max(bounds.y + 20, Math.min(bounds.bottom - 20, pExt.y + ((wireIndex % 5) - 2) * 3))
+    );
+    grommetPt = { x: wallX, y: grommetY, side: wallSide };
+
+    const nearVDuct = findNearestVerticalDuct(pInt.x, pInt.x, ducts);
+    const nearVDuctX = nearVDuct
+      ? clampWirePoint({ x: nearVDuct.x + 9 + (wireIndex % 6) * 4.5, y: pInt.y }, bounds).x
+      : dirInt === 'right'
+      ? Math.min(bounds.right - 10, pInt.x + 28)
+      : dirInt === 'left'
+      ? Math.max(bounds.x + 10, pInt.x - 28)
+      : riserX;
+
+    const dInt = findDirectionalHorizontalDuct(
+      { x: pInt.x, y: pInt.y, exitDir: dirInt },
+      ducts,
+      componentRects
+    );
+
+    let riserEntryY = pInt.y;
+
+    // Internal duct routing -> exit-side vertical riser
+    if (dirInt === 'left' || dirInt === 'right') {
+      // Side-facing internal terminals (e.g. vertical PE/N/L1 busbars) must enter nearest vertical duct first,
+      // then travel via nearest horizontal trunking duct to the door-side riser rather than crossing open rails.
+      const alreadyAtExitRiser =
+        nearVDuct &&
+        ((useEdgeDuct && edgeVDuct && nearVDuct.id === edgeVDuct.id) ||
+          Math.abs(nearVDuctX - riserX) <= DUCT_WIDTH_PX);
+
+      if (alreadyAtExitRiser) {
+        riserEntryY = clampWirePoint({ x: riserX, y: pInt.y }, bounds).y;
+        pts.push({ x: riserX, y: riserEntryY });
+      } else {
+        pts.push(clampWirePoint({ x: nearVDuctX, y: pInt.y }, bounds));
+        const bestHDuct = findBestHorizontalDuctForSpan(
+          pInt.y,
+          nearVDuctX,
+          riserX,
+          ducts,
+          componentRects
+        );
+        if (bestHDuct) {
+          const hLaneY = clampWirePoint(
+            { x: nearVDuctX, y: bestHDuct.y + 9 + (wireIndex % 6) * 4.5 },
+            bounds
+          ).y;
+          pts.push({ x: nearVDuctX, y: hLaneY });
+          riserEntryY = hLaneY;
+        } else {
+          const topCorrY = bounds.y + 10 + (wireIndex % 4) * 3.5;
+          const botCorrY = bounds.bottom - 10 - (wireIndex % 4) * 3.5;
+          const corrY = Math.abs(pInt.y - topCorrY) <= Math.abs(pInt.y - botCorrY) ? topCorrY : botCorrY;
+          pts.push({ x: nearVDuctX, y: corrY });
+          riserEntryY = corrY;
+        }
+      }
+    } else if (dInt) {
+      const laneYInt = Math.max(
+        bounds.y + 8,
+        Math.min(bounds.bottom - 8, dInt.y + 9 + (wireIndex % 6) * 4.5)
+      );
+      const slotX = snapToDuctSlotX(pInt.x, dInt);
+      const clear = pInt.tier === 1 ? 28 : 18;
+      const stepY = pInt.y + (dirInt === 'up' ? -clear : clear);
+      if (Math.abs(slotX - pInt.x) > 1 && !segmentHitsComponentRects(pInt.x, stepY, slotX, stepY, componentRects)) {
+        pts.push(clampWirePoint({ x: pInt.x, y: stepY }, bounds));
+        pts.push(clampWirePoint({ x: slotX, y: stepY }, bounds));
+        pts.push(clampWirePoint({ x: slotX, y: laneYInt }, bounds));
+      } else {
+        pts.push(clampWirePoint({ x: pInt.x, y: laneYInt }, bounds));
+      }
+
+      const ductReachesRiser = riserX >= dInt.x - 24 && riserX <= dInt.x + dInt.lengthPx + 24;
+      if (ductReachesRiser) {
+        riserEntryY = laneYInt;
+      } else {
+        const connectorV = findNearestVerticalDuct(dInt.x + dInt.lengthPx / 2, nearVDuctX, ducts);
+        const connX = connectorV
+          ? clampWirePoint({ x: connectorV.x + 9 + (wireIndex % 6) * 4.5, y: laneYInt }, bounds).x
+          : nearVDuctX;
+        const bestHDuct = findBestHorizontalDuctForSpan(laneYInt, connX, riserX, ducts, componentRects);
+        if (bestHDuct && bestHDuct.id !== dInt.id) {
+          const hLaneY = clampWirePoint(
+            { x: connX, y: bestHDuct.y + 9 + (wireIndex % 6) * 4.5 },
+            bounds
+          ).y;
+          pts.push({ x: connX, y: laneYInt });
+          pts.push({ x: connX, y: hLaneY });
+          riserEntryY = hLaneY;
+        } else {
+          riserEntryY = laneYInt;
+        }
+      }
+    } else {
+      const laneYInt = findClearHorizontalLaneY(
+        { x: pInt.x, y: pInt.y, exitDir: dirInt, tier: pInt.tier },
+        riserX,
+        wireIndex,
+        componentRects,
+        bounds
+      );
+      pts.push(clampWirePoint({ x: pInt.x, y: laneYInt }, bounds));
+      const directBlocked = segmentHitsComponentRects(pInt.x, laneYInt, riserX, laneYInt, componentRects);
+      const bestHDuct = findBestHorizontalDuctForSpan(laneYInt, nearVDuctX, riserX, ducts, componentRects);
+      if (directBlocked && nearVDuct && bestHDuct) {
+        const hLaneY = clampWirePoint(
+          { x: nearVDuctX, y: bestHDuct.y + 9 + (wireIndex % 6) * 4.5 },
+          bounds
+        ).y;
+        pts.push({ x: nearVDuctX, y: laneYInt });
+        pts.push({ x: nearVDuctX, y: hLaneY });
+        riserEntryY = hLaneY;
+      } else {
+        riserEntryY = laneYInt;
+      }
+    }
+
+    if (segmentHitsComponentRects(riserX, riserEntryY, riserX, grommetY, componentRects)) {
+      const fallbackEdge = isRight ? bounds.right - 8 : bounds.x + 8;
+      if (!segmentHitsComponentRects(fallbackEdge, riserEntryY, fallbackEdge, grommetY, componentRects)) {
+        riserX = fallbackEdge;
+      }
+    }
+
+    pts.push(clampWirePoint({ x: riserX, y: riserEntryY }, bounds));
+    pts.push(clampWirePoint({ x: riserX, y: grommetY }, bounds));
+    pts.push({ x: wallX, y: grommetY });
+
+    // Exterior door harness run (NEVER clamped inside bounds, avoids crossing lens)
+    const extCorridorX = isRight
+      ? wallX + 7 + (wireIndex % 4) * 2.5
+      : wallX - 7 - (wireIndex % 4) * 2.5;
+    const extApproachY =
+      dirExt === 'down'
+        ? pExt.y + 13 + (wireIndex % 3) * 3
+        : pExt.y - 13 - (wireIndex % 3) * 3;
+    pts.push({ x: extCorridorX, y: grommetY });
+    pts.push({ x: extCorridorX, y: extApproachY });
+    pts.push({ x: pExt.x, y: extApproachY });
+    pts.push({ x: pExt.x, y: pExt.y });
+  } else {
+    // Top / Bottom exterior mount
+    const isTop = wallSide === 'top';
+    const wallY = isTop ? 0 : bounds.heightPx;
+    const hDucts = ducts.filter((d) => d.orientation === 'horizontal');
+    const edgeHDuct =
+      hDucts.length > 0
+        ? hDucts.reduce((best, curr) => {
+            const bestDist = Math.abs((best.y + DUCT_WIDTH_PX / 2) - (isTop ? bounds.y : bounds.bottom));
+            const currDist = Math.abs((curr.y + DUCT_WIDTH_PX / 2) - (isTop ? bounds.y : bounds.bottom));
+            return currDist < bestDist ? curr : best;
+          })
+        : null;
+    const dInt = findDirectionalHorizontalDuct(
+      { x: pInt.x, y: pInt.y, exitDir: dirInt },
+      ducts,
+      componentRects
+    );
+    const laneYInt = dInt
+      ? Math.max(bounds.y + 8, Math.min(bounds.bottom - 8, dInt.y + 9 + (wireIndex % 6) * 4.5))
+      : findClearHorizontalLaneY(
+          { x: pInt.x, y: pInt.y, exitDir: dirInt, tier: pInt.tier },
+          pExt.x,
+          wireIndex,
+          componentRects,
+          bounds
+        );
+    const vDuct =
+      dirInt === 'left' || dirInt === 'right'
+        ? findNearestVerticalDuct(pInt.x, pInt.x, ducts)
+        : findNearestVerticalDuct(pInt.x, pExt.x, ducts);
+    let riserX = vDuct ? vDuct.x + 9 + (wireIndex % 6) * 4.5 : pInt.x;
+    riserX = Math.max(bounds.x + 10, Math.min(bounds.right - 10, riserX));
+    const exitLaneY = edgeHDuct
+      ? edgeHDuct.y + 9 + (wireIndex % 5) * 4
+      : isTop
+      ? bounds.y + 10
+      : bounds.bottom - 10;
+    const grommetX = Math.round(
+      Math.max(bounds.x + 24, Math.min(bounds.right - 24, pExt.x + ((wireIndex % 5) - 2) * 3))
+    );
+    grommetPt = { x: grommetX, y: wallY, side: wallSide };
+
+    if (dirInt === 'left' || dirInt === 'right') {
+      pts.push(clampWirePoint({ x: riserX, y: pInt.y }, bounds));
+    } else if (dInt) {
+      const slotX = snapToDuctSlotX(pInt.x, dInt);
+      const clear = pInt.tier === 1 ? 28 : 18;
+      const stepY = pInt.y + (dirInt === 'up' ? -clear : clear);
+      if (Math.abs(slotX - pInt.x) > 1 && !segmentHitsComponentRects(pInt.x, stepY, slotX, stepY, componentRects)) {
+        pts.push(clampWirePoint({ x: pInt.x, y: stepY }, bounds));
+        pts.push(clampWirePoint({ x: slotX, y: stepY }, bounds));
+        pts.push(clampWirePoint({ x: slotX, y: laneYInt }, bounds));
+      } else {
+        pts.push(clampWirePoint({ x: pInt.x, y: laneYInt }, bounds));
+      }
+      pts.push(clampWirePoint({ x: riserX, y: laneYInt }, bounds));
+    } else {
+      pts.push(clampWirePoint({ x: pInt.x, y: laneYInt }, bounds));
+      pts.push(clampWirePoint({ x: riserX, y: laneYInt }, bounds));
+    }
+    pts.push(clampWirePoint({ x: riserX, y: exitLaneY }, bounds));
+    pts.push(clampWirePoint({ x: grommetX, y: exitLaneY }, bounds));
+    pts.push({ x: grommetX, y: wallY });
+
+    const extCorridorY = isTop
+      ? wallY - 10 - (wireIndex % 4) * 3
+      : wallY + 10 + (wireIndex % 4) * 3;
+    const extApproachY =
+      dirExt === 'down'
+        ? pExt.y + 13 + (wireIndex % 3) * 3
+        : pExt.y - 13 - (wireIndex % 3) * 3;
+    pts.push({ x: grommetX, y: extCorridorY });
+    pts.push({ x: pExt.x, y: extCorridorY });
+    if (Math.abs(extApproachY - extCorridorY) > 2) {
+      pts.push({ x: pExt.x + (pExt.x >= grommetX ? 28 : -28), y: extCorridorY });
+      pts.push({ x: pExt.x + (pExt.x >= grommetX ? 28 : -28), y: extApproachY });
+      pts.push({ x: pExt.x, y: extApproachY });
+    }
+    pts.push({ x: pExt.x, y: pExt.y });
+  }
+
+  const ordered = reverse ? [...pts].reverse() : pts;
+  return { pathD: roundSmoothPoints(ordered, r), grommetPt };
+}
+
 function buildRoundedOrthogonalPath(
   p1: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right'; tier?: 0 | 1 },
   p2: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right'; tier?: 0 | 1 },
@@ -352,6 +723,9 @@ function buildRoundedOrthogonalPath(
   bounds?: ActivePanelBounds,
   componentRects: BoxRect[] = []
 ): string {
+  if (isPointOutsideBounds(p1, bounds) || isPointOutsideBounds(p2, bounds)) {
+    return computeExternalDoorWireRoute(p1, p2, wireIndex, ducts, bounds, componentRects).pathD;
+  }
   const r = 7;
   const dir1 = p1.exitDir ?? (p1.side === 'bottom' ? 'down' : 'up');
   const dir2 = p2.exitDir ?? (p2.side === 'bottom' ? 'down' : 'up');
@@ -505,7 +879,12 @@ function buildRoundedOrthogonalPath(
 
   // Strictly clamp every wire vertex inside active panel enclosure area
   const points = rawPoints.map((pt) => clampWirePoint(pt, bounds));
+  return roundSmoothPoints(points, r);
+}
 
+function roundSmoothPoints(points: Array<{ x: number; y: number }>, r = 7): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
   if (points.length <= 2) {
     return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
   }
@@ -541,6 +920,46 @@ function buildRoundedOrthogonalPath(
   const last = points[points.length - 1];
   d += ` L ${last.x} ${last.y}`;
   return d;
+}
+
+function getFreeWireVertices(
+  p1: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right' },
+  p2: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right' },
+  waypoints?: Array<{ x: number; y: number }>
+): Array<{ x: number; y: number }> {
+  if (waypoints && waypoints.length > 0) {
+    return [{ x: p1.x, y: p1.y }, ...waypoints, { x: p2.x, y: p2.y }];
+  }
+  if (Math.abs(p1.x - p2.x) <= 3 || Math.abs(p1.y - p2.y) <= 3) {
+    return [{ x: p1.x, y: p1.y }, { x: p2.x, y: p2.y }];
+  }
+  const dir1 = p1.exitDir ?? (p1.side === 'bottom' ? 'down' : 'up');
+  const dir2 = p2.exitDir ?? (p2.side === 'bottom' ? 'down' : 'up');
+  if ((dir1 === 'left' || dir1 === 'right') && (dir2 === 'up' || dir2 === 'down')) {
+    return [{ x: p1.x, y: p1.y }, { x: p2.x, y: p1.y }, { x: p2.x, y: p2.y }];
+  }
+  if ((dir1 === 'up' || dir1 === 'down') && (dir2 === 'left' || dir2 === 'right')) {
+    return [{ x: p1.x, y: p1.y }, { x: p1.x, y: p2.y }, { x: p2.x, y: p2.y }];
+  }
+  if (dir1 === 'left' || dir1 === 'right') {
+    const midX = Math.round((p1.x + p2.x) / 2);
+    return [{ x: p1.x, y: p1.y }, { x: midX, y: p1.y }, { x: midX, y: p2.y }, { x: p2.x, y: p2.y }];
+  }
+  if (dir1 === dir2 && Math.abs(p1.y - p2.y) < 16) {
+    const offY = p1.y + (dir1 === 'up' ? -18 : 18);
+    return [{ x: p1.x, y: p1.y }, { x: p1.x, y: offY }, { x: p2.x, y: offY }, { x: p2.x, y: p2.y }];
+  }
+  const midY = Math.round((p1.y + p2.y) / 2);
+  return [{ x: p1.x, y: p1.y }, { x: p1.x, y: midY }, { x: p2.x, y: midY }, { x: p2.x, y: p2.y }];
+}
+
+function buildFreeWirePath(
+  p1: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right' },
+  p2: { x: number; y: number; side?: 'top' | 'bottom'; exitDir?: 'up' | 'down' | 'left' | 'right' },
+  waypoints?: Array<{ x: number; y: number }>
+): string {
+  const vertices = getFreeWireVertices(p1, p2, waypoints);
+  return roundSmoothPoints(vertices, 7);
 }
 
 export const PanelCanvas: React.FC<PanelCanvasProps> = ({
@@ -580,6 +999,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   onToggleBreaker,
   onTestRcd,
   onCreateWire,
+  onUpdateWire,
   onDeleteWire,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -685,11 +1105,20 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   const suppressContextMenuUntilRef = useRef(0);
   const [hoveredTerminalKey, setHoveredTerminalKey] = useState<string | null>(null);
   const [cursorSvgPos, setCursorSvgPos] = useState<{ x: number; y: number } | null>(null);
+  const [draftWaypoints, setDraftWaypoints] = useState<Array<{ x: number; y: number }>>([]);
+  const [draggingWaypoint, setDraggingWaypoint] = useState<{
+    wireId: string;
+    waypointIndex: number;
+    waypoints: Array<{ x: number; y: number }>;
+  } | null>(null);
   const [hoverSlot, setHoverSlot] = useState<{ railId: string; posMod: number; valid: boolean } | null>(null);
+
+  const useNearestDuctForPanel = project.settings.routeToNearestDucting !== false;
 
   const cancelWireDraft = useCallback(() => {
     setWireStart(null);
     setCursorSvgPos(null);
+    setDraftWaypoints([]);
     setHoveredTerminalKey(null);
   }, []);
 
@@ -805,6 +1234,22 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   const sheetWidth = panelBounds.widthPx;
   const sheetHeight = panelBounds.heightPx;
 
+  const doorComponents = useMemo(
+    () => project.components.filter((c) => isPanelDoorMounted(c)),
+    [project.components]
+  );
+  const showDoorPanelLeaf =
+    doorComponents.length > 0 || pendingPlaceCatalogItem?.defaultMountType === 'panel_door';
+  const doorPanelExtraRightPx = useMemo(() => {
+    if (!showDoorPanelLeaf) return 0;
+    let maxRight = sheetWidth + DOOR_PANEL_GAP_PX + DOOR_PANEL_WIDTH_PX;
+    for (const c of doorComponents) {
+      const pos = getDoorMountedComponentPosition(c, panelBounds);
+      maxRight = Math.max(maxRight, pos.x + DOOR_PILOT_SIZE_PX + 18);
+    }
+    return Math.max(0, maxRight - sheetWidth);
+  }, [showDoorPanelLeaf, doorComponents, panelBounds, sheetWidth]);
+
   const fitToView = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp) {
@@ -815,11 +1260,15 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     const rect = vp.getBoundingClientRect();
     const availW = Math.max(200, rect.width - 48);
     const availH = Math.max(200, rect.height - 96);
-    const rawFit = Math.min(availW / sheetWidth, availH / sheetHeight, 1.15);
+    const totalFitW = sheetWidth + doorPanelExtraRightPx;
+    const rawFit = Math.min(availW / totalFitW, availH / sheetHeight, 1.15);
     const nextZoom = Number(Math.max(0.25, Math.min(2.5, rawFit)).toFixed(2));
     setZoom(nextZoom);
-    setPan({ x: 0, y: 0 });
-  }, [sheetWidth, sheetHeight]);
+    setPan({
+      x: doorPanelExtraRightPx > 0 ? -Math.round((doorPanelExtraRightPx * nextZoom) / 2) : 0,
+      y: 0,
+    });
+  }, [sheetWidth, sheetHeight, doorPanelExtraRightPx]);
 
   // Auto-fit canvas viewport on initial load or enclosure resize
   useEffect(() => {
@@ -842,6 +1291,10 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && wireStartRef.current) {
         cancelWireDraft();
+        return;
+      }
+      if (e.key === 'Backspace' && wireStartRef.current) {
+        setDraftWaypoints((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
         return;
       }
       if (e.code !== 'Space') return;
@@ -1569,8 +2022,18 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     });
   };
 
+  const commitDraggedWaypoint = useCallback(() => {
+    if (!draggingWaypoint) return;
+    onUpdateWire(draggingWaypoint.wireId, {
+      routeToNearestDuct: false,
+      waypoints: draggingWaypoint.waypoints,
+    });
+    setDraggingWaypoint(null);
+  }, [draggingWaypoint, onUpdateWire]);
+
   const handleViewportPointerUp = () => {
     if (isPanning) setIsPanning(false);
+    commitDraggedWaypoint();
     setDraggingComp(null);
     setDraggingBusbar(null);
     setDraggingDuct(null);
@@ -1610,7 +2073,18 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
     const isCanvasBg =
       e.target === svgRef.current || targetEl?.getAttribute('data-canvas-bg') === 'true';
     if (isCanvasBg && e.button === 0) {
-      if (wireStart) cancelWireDraft();
+      if (wireStart) {
+        if (!useNearestDuctForPanel) {
+          const pt = clientToSvgCoords(e.clientX, e.clientY);
+          const clampedPt = {
+            x: Math.max(-220, Math.min(sheetWidth + 360, Math.round(pt.x))),
+            y: Math.max(-160, Math.min(sheetHeight + 160, Math.round(pt.y))),
+          };
+          setDraftWaypoints((prev) => [...prev, clampedPt]);
+          return;
+        }
+        cancelWireDraft();
+      }
       if (activeTool === 'select' && !pendingPlaceCatalogItem) {
         const pt = clientToSvgCoords(e.clientX, e.clientY);
         const base: CanvasSelection = e.shiftKey
@@ -1658,6 +2132,19 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       setCursorSvgPos(pt);
     }
 
+    if (draggingWaypoint) {
+      const clampedX = Math.max(-220, Math.min(sheetWidth + 360, Math.round(pt.x)));
+      const clampedY = Math.max(-160, Math.min(sheetHeight + 160, Math.round(pt.y)));
+      setDraggingWaypoint((prev) => {
+        if (!prev) return prev;
+        const nextWps = prev.waypoints.map((wp, idx) =>
+          idx === prev.waypointIndex ? { x: clampedX, y: clampedY } : wp
+        );
+        return { ...prev, waypoints: nextWps };
+      });
+      return;
+    }
+
     if (marquee && activeTool === 'select') {
       const nextMarquee = { ...marquee, curX: pt.x, curY: pt.y };
       setMarquee(nextMarquee);
@@ -1687,21 +2174,15 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
       const comp = project.components.find((c) => c.id === draggingComp.id);
       if (comp) {
         if (draggingComp.isDoor || isPanelDoorMounted(comp)) {
-          const nextX = Math.max(
-            panelBounds.x + 4,
-            Math.min(
-              panelBounds.right - DOOR_PILOT_SIZE_PX - 4,
-              Math.round((draggingComp.origMountX ?? comp.mountX ?? panelBounds.x + 20) + dx)
-            )
+          const clamped = clampDoorMountedPosition(
+            (draggingComp.origMountX ?? comp.mountX ?? sheetWidth + 36) + dx,
+            (draggingComp.origMountY ?? comp.mountY ?? panelBounds.y + 18) + dy,
+            panelBounds
           );
-          const nextY = Math.max(
-            panelBounds.y + 4,
-            Math.min(
-              panelBounds.bottom - DOOR_PILOT_SIZE_PX - 4,
-              Math.round((draggingComp.origMountY ?? comp.mountY ?? panelBounds.y + 12) + dy)
-            )
-          );
-          onMoveComponent(comp.id, comp.railId, comp.positionMod, { mountX: nextX, mountY: nextY });
+          onMoveComponent(comp.id, comp.railId, comp.positionMod, {
+            mountX: clamped.x,
+            mountY: clamped.y,
+          });
         } else {
           const deltaMod = Math.round((dx / MOD_WIDTH) * 2) / 2;
           const origRail = project.rails.find((r) => r.id === draggingComp.origRailId);
@@ -1841,6 +2322,7 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
   };
 
   const handleSvgPointerUp = () => {
+    commitDraggedWaypoint();
     if (marquee) {
       if (Math.hypot(marquee.curX - marquee.startX, marquee.curY - marquee.startY) > 4) {
         onSetMultiSelection(computeMarqueeMatches(marquee));
@@ -1917,6 +2399,12 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
         wireType === 'DC0'
           ? 1.5
           : 2.5,
+      ...(draftWaypoints.length > 0
+        ? {
+            routeToNearestDuct: false,
+            waypoints: draftWaypoints,
+          }
+        : {}),
     });
     cancelWireDraft();
   };
@@ -2055,13 +2543,17 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {wireStart && (
             <span className="text-xs text-indigo-700 bg-[#E6EDFF] border border-indigo-300 dark:text-blue-400 dark:bg-blue-950/60 dark:border-blue-500/30 px-2.5 py-0.5 rounded whitespace-nowrap">
-              Click destination terminal to finish wire (Right-click or Esc to cancel)
+              {useNearestDuctForPanel
+                ? 'Click destination terminal to finish wire (Right-click or Esc to cancel)'
+                : 'Free routing: click canvas to add bend points, click destination terminal to finish (Backspace undo · Esc cancel)'}
             </span>
           )}
           {pendingPlaceCatalogItem && (
             <span className="text-xs text-emerald-800 bg-[#E4F6EC] border border-emerald-300 dark:text-emerald-400 dark:bg-emerald-950/60 dark:border-emerald-500/30 px-2.5 py-0.5 rounded whitespace-nowrap">
               {pendingPlaceCatalogItem.type === 'CABLE_IN' || pendingPlaceCatalogItem.type === 'CABLE_OUT'
                 ? `Click top or bottom enclosure wall to place ${pendingPlaceCatalogItem.name}`
+                : pendingPlaceCatalogItem.defaultMountType === 'panel_door'
+                ? `Click outside the panel enclosure (Panel Door) to place ${pendingPlaceCatalogItem.name}`
                 : pendingPlaceCatalogItem.type === 'WIRING_DUCT' || pendingPlaceCatalogItem.type === 'BUSBAR'
                 ? `Click anywhere on panel backplate to place ${pendingPlaceCatalogItem.name}`
                 : `Click a DIN rail slot to place ${pendingPlaceCatalogItem.name}`}
@@ -2456,6 +2948,80 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               Active Enclosure Area · {panelBounds.widthMm} × {panelBounds.heightMm} mm
             </text>
 
+            {/* ================= EXTERIOR HINGED PANEL DOOR LEAF (OUTSIDE ENCLOSURE) ================= */}
+            {showDoorPanelLeaf && (() => {
+              const doorX = sheetWidth + DOOR_PANEL_GAP_PX;
+              let doorMaxR = doorX + DOOR_PANEL_WIDTH_PX;
+              let doorMinY = 0;
+              let doorMaxB = sheetHeight;
+              for (const dc of doorComponents) {
+                const pos = getDoorMountedComponentPosition(dc, panelBounds);
+                if (pos.x >= sheetWidth) {
+                  doorMaxR = Math.max(doorMaxR, pos.x + DOOR_PILOT_SIZE_PX + 18);
+                  doorMinY = Math.min(doorMinY, pos.y - 20);
+                  doorMaxB = Math.max(doorMaxB, pos.y + DOOR_PILOT_SIZE_PX + 28);
+                }
+              }
+              const doorW = Math.max(DOOR_PANEL_WIDTH_PX, doorMaxR - doorX);
+              const doorH = Math.max(sheetHeight, doorMaxB - doorMinY);
+              const hingeY1 = Math.min(sheetHeight - 36, 40);
+              const hingeY2 = Math.max(hingeY1 + 40, sheetHeight - 54);
+              return (
+                <g>
+                  {/* Steel hinge straps bridging enclosure right rim to exterior Panel Door */}
+                  {[hingeY1, hingeY2].map((hy, hIdx) => (
+                    <g key={`door-hinge-${hIdx}`} className="pointer-events-none">
+                      <rect
+                        x={sheetWidth - 3}
+                        y={hy}
+                        width={DOOR_PANEL_GAP_PX + 6}
+                        height={12}
+                        rx={2}
+                        fill="#CBD5E1"
+                        stroke="#64748B"
+                        strokeWidth={0.9}
+                      />
+                      <circle cx={sheetWidth + DOOR_PANEL_GAP_PX / 2} cy={hy + 6} r={2.4} fill="#475569" />
+                    </g>
+                  ))}
+                  <rect
+                    data-canvas-bg="true"
+                    x={doorX}
+                    y={doorMinY}
+                    width={doorW}
+                    height={doorH}
+                    rx={4}
+                    fill="#F1F5F9"
+                    stroke="#94A3B8"
+                    strokeWidth={1.3}
+                  />
+                  <rect
+                    data-canvas-bg="true"
+                    x={doorX + 6}
+                    y={doorMinY + 6}
+                    width={doorW - 12}
+                    height={doorH - 12}
+                    rx={3}
+                    fill="#F8FAFC"
+                    stroke="#CBD5E1"
+                    strokeWidth={0.9}
+                    strokeDasharray="5 3"
+                  />
+                  <text
+                    x={doorX + doorW / 2}
+                    y={doorMinY + 17}
+                    textAnchor="middle"
+                    fontSize="7.8"
+                    fontWeight="700"
+                    fill="#475569"
+                    className="select-none font-mono-tabular pointer-events-none"
+                  >
+                    PANEL DOOR · EXT
+                  </text>
+                </g>
+              );
+            })()}
+
             {/* ================= 3.5CM SLOTTED PVC WIRING DUCTING (SEAMLESS CONNECTED NETWORK) ================= */}
             {ductRenderGeoms.length > 0 && (
               <g>
@@ -2714,7 +3280,13 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                             origY: duct.y,
                           });
                         }}
-                        className={canDragDuct ? 'cursor-grab active:cursor-grabbing' : undefined}
+                        className={
+                          wireStart
+                            ? 'pointer-events-none'
+                            : canDragDuct
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : undefined
+                        }
                       />
 
                       {canDragDuct &&
@@ -2893,7 +3465,13 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                       origY: rail.y,
                     });
                   }}
-                  className={canDragRail ? 'cursor-grab active:cursor-grabbing' : undefined}
+                  className={
+                    wireStart && !pendingPlaceCatalogItem
+                      ? 'pointer-events-none'
+                      : canDragRail
+                      ? 'cursor-grab active:cursor-grabbing'
+                      : undefined
+                  }
                 >
                   {/* Component envelope guide while selected / moving / resizing */}
                   {(isSelected || isManipulating) && (
@@ -3091,85 +3669,175 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
               );
             })}
 
-            {/* ================= WIRES (ROUTED THROUGH 3.5CM DUCTING & TERMINAL SLOTS) ================= */}
-            {project.wires
-              .map((wire, idx) => ({ wire, idx }))
-              .sort(
-                (a, b) =>
-                  (b.wire.crossSectionMm2 ?? 2.5) - (a.wire.crossSectionMm2 ?? 2.5) ||
-                  a.idx - b.idx
-              )
-              .map(({ wire, idx }) => {
-                const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
-                const p2 = getTerminalCoords(project, wire.toId, wire.toTerminal);
-                if (!p1 || !p2) return null;
-                const pathD = buildRoundedOrthogonalPath(p1, p2, idx, ducts, panelBounds, componentRects);
-                const isSelected = selectedWireId === wire.id;
-                const isEnergized = simulation.energizedWireIds[wire.id];
-                const isFaulted = simulation.faultedWireIds[wire.id];
-                const baseColor = isFaulted ? '#EF4444' : WIRE_COLORS[wire.wireType] || '#3B82F6';
-                const wireBaseW = getWireStrokeWidth(wire.crossSectionMm2);
-                const strokeW = isSelected ? wireBaseW + 1.2 : wireBaseW;
+            {/* ================= WIRES (INTERNAL DUCTED + EXTERNAL DOOR HARNESS / FREE ROUTES) ================= */}
+            {(() => {
+              const grommets = new Map<string, { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' }>();
+              const renderedWires = project.wires
+                .map((wire, idx) => ({ wire, idx }))
+                .sort(
+                  (a, b) =>
+                    (b.wire.crossSectionMm2 ?? 2.5) - (a.wire.crossSectionMm2 ?? 2.5) ||
+                    a.idx - b.idx
+                )
+                .map(({ wire, idx }) => {
+                  const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
+                  const p2 = getTerminalCoords(project, wire.toId, wire.toTerminal);
+                  if (!p1 || !p2) return null;
+                  const wireIsDoorExt = isDoorExternalWire(project, wire);
+                  const wireIsExt = wireIsDoorExt || isExternalWire(project, wire);
+                  const wireUseNearestDuct =
+                    wire.routeToNearestDuct ?? useNearestDuctForPanel;
+                  const activeWaypoints =
+                    draggingWaypoint?.wireId === wire.id
+                      ? draggingWaypoint.waypoints
+                      : wire.waypoints;
+                  let pathD: string;
+                  if (wireUseNearestDuct) {
+                    if (wireIsDoorExt || isPointOutsideBounds(p1, panelBounds) || isPointOutsideBounds(p2, panelBounds)) {
+                      const extRoute = computeExternalDoorWireRoute(
+                        p1,
+                        p2,
+                        idx,
+                        ducts,
+                        panelBounds,
+                        componentRects
+                      );
+                      pathD = extRoute.pathD;
+                      if (extRoute.grommetPt) {
+                        const gKey = `${extRoute.grommetPt.side}-${Math.round(extRoute.grommetPt.x / 10)}-${Math.round(extRoute.grommetPt.y / 14)}`;
+                        if (!grommets.has(gKey)) {
+                          grommets.set(gKey, extRoute.grommetPt);
+                        }
+                      }
+                    } else {
+                      pathD = buildRoundedOrthogonalPath(p1, p2, idx, ducts, panelBounds, componentRects);
+                    }
+                  } else {
+                    pathD = buildFreeWirePath(p1, p2, activeWaypoints);
+                  }
+                  const isSelected = selectedWireId === wire.id;
+                  const isEnergized = simulation.energizedWireIds[wire.id];
+                  const isFaulted = simulation.faultedWireIds[wire.id];
+                  const baseColor = isFaulted ? '#EF4444' : WIRE_COLORS[wire.wireType] || '#3B82F6';
+                  const wireBaseW = getWireStrokeWidth(wire.crossSectionMm2);
+                  const strokeW = isSelected ? wireBaseW + 1.2 : wireBaseW;
 
-                return (
-                  <g
-                    key={wire.id}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectWire(wire.id);
-                      onSelectComponent(null);
-                      onSelectBusbar(null);
-                      onSelectDuct(null);
-                      onSelectRail(null);
-                      onSelectCable(null);
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteWire(wire.id);
-                    }}
-                    className="cursor-pointer"
-                  >
-                    <path d={pathD} fill="none" stroke="transparent" strokeWidth={Math.max(12, strokeW + 8)} />
-                    {/* Subtle physical depth shadow inside duct */}
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke="rgba(15,23,42,0.16)"
-                      strokeWidth={strokeW + 1.4}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    {isSelected && (
+                  return (
+                    <g
+                      key={wire.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectWire(wire.id);
+                        onSelectComponent(null);
+                        onSelectBusbar(null);
+                        onSelectDuct(null);
+                        onSelectRail(null);
+                        onSelectCable(null);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteWire(wire.id);
+                      }}
+                      className={wireStart ? 'pointer-events-none' : 'cursor-pointer'}
+                    >
+                      <path d={pathD} fill="none" stroke="transparent" strokeWidth={Math.max(12, strokeW + 8)} />
+                      {/* External flexible door-harness jacket / sheath underlay */}
+                      {wireIsDoorExt && (
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke="#475569"
+                          strokeWidth={strokeW + 3.2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeDasharray="4 2.5"
+                          opacity={0.34}
+                        />
+                      )}
+                      {/* Subtle physical depth shadow inside duct */}
                       <path
                         d={pathD}
                         fill="none"
-                        stroke="#4F6BED"
-                        strokeWidth={strokeW + 4.4}
+                        stroke={wireIsExt ? 'rgba(15,23,42,0.2)' : 'rgba(15,23,42,0.16)'}
+                        strokeWidth={strokeW + 1.4}
                         strokeLinecap="round"
-                        opacity={0.35}
+                        strokeLinejoin="round"
                       />
-                    )}
-                    {isEnergized && !isFaulted && (
+                      {isSelected && (
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke="#4F6BED"
+                          strokeWidth={strokeW + 4.4}
+                          strokeLinecap="round"
+                          opacity={0.35}
+                        />
+                      )}
+                      {isEnergized && !isFaulted && (
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={baseColor}
+                          strokeWidth={strokeW + 3.0}
+                          strokeLinecap="round"
+                          opacity={0.22}
+                        />
+                      )}
                       <path
                         d={pathD}
                         fill="none"
                         stroke={baseColor}
-                        strokeWidth={strokeW + 3.0}
+                        strokeWidth={strokeW}
                         strokeLinecap="round"
-                        opacity={0.22}
+                        strokeLinejoin="round"
                       />
-                    )}
-                    <path
-                      d={pathD}
-                      fill="none"
-                      stroke={baseColor}
-                      strokeWidth={strokeW}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </g>
-                );
-              })}
+                    </g>
+                  );
+                });
+
+              return (
+                <g>
+                  {renderedWires}
+                  {/* Rubber Door Harness Pass-Through Grommets on Enclosure Rim */}
+                  {Array.from(grommets.entries()).map(([gKey, gp]) => {
+                    const isHorizWall = gp.side === 'top' || gp.side === 'bottom';
+                    return (
+                      <g key={`door-grommet-${gKey}`} className="pointer-events-none">
+                        {isHorizWall ? (
+                          <>
+                            <rect
+                              x={gp.x - 10}
+                              y={gp.y - 4.5}
+                              width={20}
+                              height={9}
+                              rx={2.5}
+                              fill="#334155"
+                              stroke="#0F172A"
+                              strokeWidth={0.9}
+                            />
+                            <rect x={gp.x - 7} y={gp.y - 2} width={14} height={4} rx={1} fill="#64748B" />
+                          </>
+                        ) : (
+                          <>
+                            <rect
+                              x={gp.x - 4.5}
+                              y={gp.y - 10}
+                              width={9}
+                              height={20}
+                              rx={2.5}
+                              fill="#334155"
+                              stroke="#0F172A"
+                              strokeWidth={0.9}
+                            />
+                            <rect x={gp.x - 2} y={gp.y - 7} width={4} height={14} rx={1} fill="#64748B" />
+                          </>
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
 
             {/* Translucent snap-on PVC duct cover layer when Covered mode is active */}
             {ductCoverTranslucent && ductRenderGeoms.length > 0 && (
@@ -3200,27 +3868,56 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
             )}
 
             {wireStart && cursorSvgPos && (
-              <path
-                d={buildRoundedOrthogonalPath(
-                  {
-                    x: wireStart.x,
-                    y: wireStart.y,
-                    side: wireStart.side ?? 'top',
-                    exitDir: wireStart.exitDir,
-                    tier: wireStart.tier,
-                  },
-                  clampWirePoint({ x: cursorSvgPos.x, y: cursorSvgPos.y }, panelBounds),
-                  0,
-                  ducts,
-                  panelBounds,
-                  componentRects
-                )}
-                fill="none"
-                stroke="#4F6BED"
-                strokeWidth={2}
-                strokeDasharray="5 4"
-                className="pointer-events-none"
-              />
+              <g className="pointer-events-none">
+                <path
+                  d={
+                    useNearestDuctForPanel
+                      ? buildRoundedOrthogonalPath(
+                          {
+                            x: wireStart.x,
+                            y: wireStart.y,
+                            side: wireStart.side ?? 'top',
+                            exitDir: wireStart.exitDir,
+                            tier: wireStart.tier,
+                          },
+                          isPointOutsideBounds(wireStart, panelBounds) ||
+                            isPointOutsideBounds(cursorSvgPos, panelBounds)
+                            ? { x: cursorSvgPos.x, y: cursorSvgPos.y }
+                            : clampWirePoint({ x: cursorSvgPos.x, y: cursorSvgPos.y }, panelBounds),
+                          0,
+                          ducts,
+                          panelBounds,
+                          componentRects
+                        )
+                      : buildFreeWirePath(
+                          {
+                            x: wireStart.x,
+                            y: wireStart.y,
+                            side: wireStart.side ?? 'top',
+                            exitDir: wireStart.exitDir,
+                          },
+                          { x: cursorSvgPos.x, y: cursorSvgPos.y },
+                          draftWaypoints.length > 0 ? draftWaypoints : undefined
+                        )
+                  }
+                  fill="none"
+                  stroke="#4F6BED"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                />
+                {!useNearestDuctForPanel &&
+                  draftWaypoints.map((wp, idx) => (
+                    <circle
+                      key={`draft-wp-${idx}`}
+                      cx={wp.x}
+                      cy={wp.y}
+                      r={4}
+                      fill="#FFFFFF"
+                      stroke="#4F6BED"
+                      strokeWidth={1.8}
+                    />
+                  ))}
+              </g>
             )}
 
             {/* ================= DIN RAIL & BACKPLATE COMPONENTS ================= */}
@@ -3999,6 +4696,102 @@ export const PanelCanvas: React.FC<PanelCanvasProps> = ({
                 })}
               </g>
             )}
+
+            {/* ================= FREE-ROUTED WIRE BEND & MIDPOINT HANDLES (TOP LAYER) ================= */}
+            {selectedWireId &&
+              !wireStart &&
+              (() => {
+                const wire = project.wires.find((w) => w.id === selectedWireId);
+                if (!wire) return null;
+                const wireUseNearestDuct = wire.routeToNearestDuct ?? useNearestDuctForPanel;
+                if (wireUseNearestDuct) return null;
+                const p1 = getTerminalCoords(project, wire.fromId, wire.fromTerminal);
+                const p2 = getTerminalCoords(project, wire.toId, wire.toTerminal);
+                if (!p1 || !p2) return null;
+                const activeWaypoints =
+                  draggingWaypoint?.wireId === wire.id
+                    ? draggingWaypoint.waypoints
+                    : wire.waypoints;
+                const controlPts = getFreeWireVertices(p1, p2, activeWaypoints);
+                const editableBends =
+                  controlPts.length > 2 ? controlPts.slice(1, -1) : [];
+
+                return (
+                  <g>
+                    {controlPts.slice(0, -1).map((segA, segIdx) => {
+                      const segB = controlPts[segIdx + 1];
+                      if (Math.hypot(segB.x - segA.x, segB.y - segA.y) < 28) return null;
+                      const mx = Math.round((segA.x + segB.x) / 2);
+                      const my = Math.round((segA.y + segB.y) / 2);
+                      return (
+                        <g
+                          key={`mid-ov-${wire.id}-${segIdx}`}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            const nextWps = [...editableBends];
+                            nextWps.splice(segIdx, 0, { x: mx, y: my });
+                            setDraggingWaypoint({
+                              wireId: wire.id,
+                              waypointIndex: segIdx,
+                              waypoints: nextWps,
+                            });
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="cursor-crosshair"
+                        >
+                          <circle cx={mx} cy={my} r={8} fill="transparent" />
+                          <circle
+                            cx={mx}
+                            cy={my}
+                            r={4.2}
+                            fill="#EEF2FF"
+                            stroke="#4F6BED"
+                            strokeWidth={1.4}
+                            opacity={0.95}
+                          />
+                          <line x1={mx - 2} y1={my} x2={mx + 2} y2={my} stroke="#4F6BED" strokeWidth={1.2} />
+                          <line x1={mx} y1={my - 2} x2={mx} y2={my + 2} stroke="#4F6BED" strokeWidth={1.2} />
+                        </g>
+                      );
+                    })}
+                    {editableBends.map((wp, wpIdx) => (
+                      <g
+                        key={`wp-ov-${wire.id}-${wpIdx}`}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          setDraggingWaypoint({
+                            wireId: wire.id,
+                            waypointIndex: wpIdx,
+                            waypoints: editableBends.map((pt) => ({ ...pt })),
+                          });
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          const nextWps = editableBends.filter((_, idx2) => idx2 !== wpIdx);
+                          onUpdateWire(wire.id, {
+                            routeToNearestDuct: false,
+                            waypoints: nextWps,
+                          });
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="cursor-grab active:cursor-grabbing"
+                      >
+                        <circle cx={wp.x} cy={wp.y} r={9} fill="transparent" />
+                        <circle
+                          cx={wp.x}
+                          cy={wp.y}
+                          r={5.2}
+                          fill="#FFFFFF"
+                          stroke="#4F6BED"
+                          strokeWidth={2}
+                        />
+                      </g>
+                    ))}
+                  </g>
+                );
+              })()}
 
             {/* ================= MARQUEE BOX SELECTION OVERLAY ================= */}
             {marquee &&

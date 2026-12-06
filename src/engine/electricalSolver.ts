@@ -1,5 +1,5 @@
 import { COMPONENT_CATALOG } from '../data/catalog.ts';
-import { checkPanelBoundaryOverflows } from './antiOverlap.ts';
+import { checkPanelBoundaryOverflows, isPanelDoorMounted } from './antiOverlap.ts';
 import { getCableCoreTerminals } from './cables.ts';
 import type {
   ComponentElectricalState,
@@ -339,11 +339,21 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
   const hasWiredCableIn = wires.some((w) => cableInIds.has(w.fromId) || cableInIds.has(w.toId));
 
   const rootDevices = components.filter(
-    (c) => !c.sourceId && c.type !== 'BLANKING_PLATE' && (c.type === 'MCB' || c.type === 'ISOLATOR' || c.type === 'RCD' || c.type === 'ATS')
+    (c) =>
+      !c.sourceId &&
+      c.type !== 'BLANKING_PLATE' &&
+      !isPanelDoorMounted(c) &&
+      (c.type === 'MCB' ||
+        c.type === 'ISOLATOR' ||
+        c.type === 'RCD' ||
+        c.type === 'ATS' ||
+        c.type === 'RCBO' ||
+        c.type === 'AFDD' ||
+        c.type === 'FUSE')
   );
   const primaryIncomer =
     rootDevices.sort((a, b) => a.positionMod - b.positionMod)[0] ||
-    components.find((c) => c.type !== 'BLANKING_PLATE');
+    components.find((c) => c.type !== 'BLANKING_PLATE' && !isPanelDoorMounted(c));
 
   // If no incoming field cable feeds the panel yet, fallback-seed Grid origin directly on primaryIncomer
   if (primaryIncomer && !hasWiredCableIn) {
@@ -364,14 +374,30 @@ export function solvePanelSimulation(project: PanelProject): SimulationResult {
     if (bus.kind === 'PE') {
       addPotential(nodeKey(bus.id, 'pin-0'), 'PE');
     }
+    const isAcFeederDevice = (c: PanelComponent): boolean =>
+      c.type === 'MCB' ||
+      c.type === 'ISOLATOR' ||
+      c.type === 'RCD' ||
+      c.type === 'ATS' ||
+      c.type === 'RCBO' ||
+      c.type === 'AFDD' ||
+      c.type === 'FUSE' ||
+      c.type === 'CROSS_MODULE' ||
+      c.type === 'TERMINAL_BLOCK' ||
+      c.type === 'CHANGEOVER' ||
+      c.type === 'PHASE_SELECTOR';
+    const isPhaseBus = bus.kind === 'L1' || bus.kind === 'L2' || bus.kind === 'L3' || bus.kind === 'L';
     const isFedByComponent = wires.some((w) => {
       if (w.toId === bus.id) {
-        return components.some((c) => c.id === w.fromId) || cableInIds.has(w.fromId);
+        if (cableInIds.has(w.fromId)) return true;
+        const comp = components.find((c) => c.id === w.fromId);
+        return Boolean(comp && (!isPhaseBus || isAcFeederDevice(comp)));
       }
       if (w.fromId === bus.id) {
         if (cableInIds.has(w.toId)) return true;
         const comp = components.find((c) => c.id === w.toId);
         if (!comp) return false;
+        if (isPhaseBus && !isAcFeederDevice(comp)) return false;
         const outSide = comp.supplyDirection === 'bottom' ? 'top' : 'bottom';
         return getTerminalsForComponent(comp).some(
           (t) => t.id === w.toTerminal && t.side === outSide
