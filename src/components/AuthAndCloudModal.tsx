@@ -35,6 +35,7 @@ interface AuthAndCloudModalProps {
   open: boolean;
   mode: 'auth' | 'cloud' | 'share';
   dbConnected: boolean;
+  dbDialect?: 'postgresql' | 'sqlite';
   dbError?: string;
   user: AuthUser | null;
   cloudProjects: PanelProject[];
@@ -55,6 +56,7 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
   open,
   mode,
   dbConnected,
+  dbDialect,
   dbError,
   user,
   cloudProjects,
@@ -109,6 +111,8 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
     }
   };
 
+  const dbLabel = dbDialect === 'sqlite' ? 'SQLite (Local DB)' : 'PostgreSQL';
+
   const shareUrl = currentProject.shareSlug
     ? `${window.location.origin}/?share=${currentProject.shareSlug}`
     : null;
@@ -124,7 +128,7 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
               {mode === 'share'
                 ? 'Share Panel Design'
                 : user
-                ? 'PostgreSQL Cloud Workspace'
+                ? `${dbLabel} Workspace`
                 : 'Panel Studio Account'}
             </h2>
           </div>
@@ -140,14 +144,12 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
         <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto dark-scroll">
           {!dbConnected && (
             <div className="p-3 rounded-md bg-[#FEF5E2] border border-[#F3D79B] text-amber-900 dark:bg-amber-950/50 dark:border-amber-500/40 dark:text-amber-200 text-xs space-y-1">
-              <div className="font-semibold">PostgreSQL database not connected</div>
+              <div className="font-semibold">Database not connected</div>
               <p className="text-amber-800 dark:text-amber-300/90 leading-relaxed">
-                Add <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_HOST</code>,{' '}
-                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_PORT</code>,{' '}
-                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_NAME</code>,{' '}
-                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_USER</code>, and{' '}
-                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_PASSWORD</code> in
-                Settings → Secrets to connect your PostgreSQL instance.
+                Configure PostgreSQL (<code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_HOST</code>,{' '}
+                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_USER</code>,{' '}
+                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_PASSWORD</code>) or set{' '}
+                <code className="font-mono-tabular bg-amber-200/60 dark:bg-black/40 px-1 rounded">DB_DIALECT=sqlite</code> for a local SQLite database file.
               </p>
               {dbError && <div className="text-[11px] opacity-80 font-mono-tabular">{dbError}</div>}
             </div>
@@ -156,11 +158,11 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
           {mode === 'share' ? (
             <div className="space-y-4">
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                Publish a read-only link for <span className="font-semibold text-slate-900 dark:text-white">{currentProject.name}</span> stored in PostgreSQL so colleagues can inspect the wiring diagram and equipment specification.
+                Publish a read-only link for <span className="font-semibold text-slate-900 dark:text-white">{currentProject.name}</span> stored in {dbLabel} so colleagues can inspect the wiring diagram and equipment specification.
               </p>
               {!user ? (
                 <div className="p-3 rounded-md bg-[#EEF3FA] border border-[#D4DFED] text-slate-600 dark:bg-[#141E33] dark:border-slate-800 dark:text-slate-300 text-xs">
-                  Sign in first to save this project to PostgreSQL and generate a public share link.
+                  Sign in first to save this project to {dbLabel} and generate a public share link.
                 </div>
               ) : (
                 <>
@@ -301,7 +303,7 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
                 {busy
                   ? 'Processing...'
                   : authTab === 'register'
-                  ? 'Create PostgreSQL Account'
+                  ? `Create ${dbDialect === 'sqlite' ? 'Local' : 'Cloud'} Account`
                   : 'Sign In'}
               </button>
             </form>
@@ -351,7 +353,7 @@ export const AuthAndCloudModal: React.FC<AuthAndCloudModalProps> = ({
 
               <div>
                 <div className="text-[10.5px] font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase mb-2">
-                  Saved Panels in PostgreSQL ({cloudProjects.length})
+                  Saved Panels in {dbLabel} ({cloudProjects.length})
                 </div>
                 <div className="space-y-1.5">
                   {cloudProjects.map((proj) => (

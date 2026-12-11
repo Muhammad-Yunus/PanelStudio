@@ -208,6 +208,7 @@ export default function App() {
 
   // Backend, Auth (Bearer token held strictly in memory) & Cloud State
   const [dbConnected, setDbConnected] = useState(false);
+  const [dbDialect, setDbDialect] = useState<'postgresql' | 'sqlite' | undefined>(undefined);
   const [dbError, setDbError] = useState<string | undefined>(undefined);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [aiModel, setAiModel] = useState<string | undefined>(undefined);
@@ -247,6 +248,7 @@ export default function App() {
       .then((r) => r.json())
       .then((d) => {
         setDbConnected(Boolean(d.dbConnected));
+        setDbDialect(d.dbDialect === 'sqlite' || d.dbDialect === 'postgresql' ? d.dbDialect : undefined);
         setDbError(d.dbError);
         setAiConfigured(Boolean(d.aiConfigured));
         setAiModel(d.aiModel);
@@ -513,7 +515,8 @@ export default function App() {
     notifyBoundaryBlock,
   ]);
 
-  // Cloud / PostgreSQL helpers
+  // Cloud / Database helpers (PostgreSQL or local SQLite)
+  const dbEngineLabel = dbDialect === 'sqlite' ? 'SQLite' : 'PostgreSQL';
   const fetchCloudProjects = useCallback(async (token: string) => {
     const res = await fetch('/api/projects', {
       headers: { Authorization: `Bearer ${token}` },
@@ -539,7 +542,7 @@ export default function App() {
     setAuthToken(token);
     setUser(loggedUser);
     await fetchCloudProjects(token);
-    setCloudSyncBanner('Connected to PostgreSQL');
+    setCloudSyncBanner(`Connected to ${dbEngineLabel}`);
     setTimeout(() => setCloudSyncBanner(null), 3000);
   };
 
@@ -573,7 +576,7 @@ export default function App() {
       const data = await res.json();
       setProject(data.project);
       await fetchCloudProjects(authToken);
-      setCloudSyncBanner('Saved to PostgreSQL');
+      setCloudSyncBanner(`Saved to ${dbEngineLabel}`);
       setTimeout(() => setCloudSyncBanner(null), 2500);
     }
   };
@@ -1776,7 +1779,7 @@ export default function App() {
                   <>
                     <div className="my-1 border-t border-[#E2E9F3] dark:border-slate-800" />
                     <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                      PostgreSQL Saved Panels
+                      {dbEngineLabel} Saved Panels
                     </div>
                     {cloudProjects.map((cp) => (
                       <button
@@ -1811,7 +1814,9 @@ export default function App() {
             {cloudSyncBanner
               ? cloudSyncBanner
               : user
-              ? 'PostgreSQL ready'
+              ? `${dbEngineLabel} ready`
+              : dbDialect === 'sqlite'
+              ? 'Local SQLite · workspace'
               : 'Demo · local workspace'}
           </span>
 
@@ -2400,6 +2405,7 @@ export default function App() {
         open={modalState.open}
         mode={modalState.mode}
         dbConnected={dbConnected}
+        dbDialect={dbDialect}
         dbError={dbError}
         user={user}
         cloudProjects={cloudProjects}

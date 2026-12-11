@@ -81,8 +81,10 @@ panel-studio/
 │   │   └── basPresets.ts                # Building Automation System (BAS) preset configurations
 │   ├── db/
 │   │   ├── schema.ts                    # Drizzle ORM PostgreSQL schema (users, sessions, projects, simulationRuns, catalog)
-│   │   ├── index.ts                     # PostgreSQL pool connection & idempotent schema/seed bootstrap
-│   │   └── drizzle.config.ts            # Drizzle Kit configuration
+│   │   ├── schema.sqlite.ts             # Drizzle ORM SQLite schema for local file database persistence
+│   │   ├── index.ts                     # Dual-driver (PostgreSQL + local SQLite) Drizzle store & schema/seed bootstrap
+│   │   ├── drizzle.config.ts            # Drizzle Kit PostgreSQL configuration
+│   │   └── drizzle.sqlite.config.ts     # Drizzle Kit SQLite configuration
 │   ├── engine/
 │   │   ├── electricalSolver.ts          # Graph-based potential propagation, I²t/Zs loop impedance, ampacity & PLC continuity checks
 │   │   ├── aiPanelActions.ts            # Transactional AI action executor, practitioner 3-phase flow & panel rerouter
@@ -134,7 +136,7 @@ flowchart TB
     end
 
     subgraph Data ["Persistence Layer"]
-        PG[("PostgreSQL\n(Drizzle ORM: users, sessions, projects, simulation_runs)")]
+        PG[("PostgreSQL or Local SQLite\n(Drizzle ORM: users, sessions, projects, simulation_runs)")]
         LLM["Upstream LLM Endpoint\n(OpenAI-compatible / Gemini)"]
     end
 
@@ -153,7 +155,7 @@ flowchart TB
 1. **Parametric SVG CAD Canvas (`PanelCanvas.tsx` + `DinComponentSvg.tsx`)**: Renders true-scale enclosures (`300×400mm` to `1000×800mm`), variable-height DIN rails (accommodating tall devices such as Schneider ComPacT `NSX250N 3P` MCCBs and MeanWell `NDR-240`), slotted 3.5cm trunking channels, orthogonal rounded ducted wire routing, and conductor-scaled cross-sections (up to `6×` stroke/sheath width for `95mm²` `NYFGBY` main feeders vs `2.5mm²` branch circuits).
 2. **Real-Time Electrical Solver (`electricalSolver.ts`)**: Evaluates L1/L2/L3/N/PE and `24VDC`/`COM`/`DI`/`DO` signal continuity across breaker/contactor switch states, computes fault loop impedance ($Z_s$), prospective short-circuit withstand ($I_{cu}$ vs $I_k$), IEC 60364-4-43 thermal cable ampacity, terminal crowding (>2 conductors), and enclosure boundary overflows.
 3. **Auto-Route, Auto-Fix & AI Agent Pipeline (`panelAutoFix.ts` + `aiPanelActions.ts`)**: Deterministic layout and wiring engine supporting bottom-in (`NYFGBY` -> `NSX250N`) -> top-out -> `L1/L2/L3` busbars -> balanced 1P/3P branch breakers, plus multi-step session undo and Zod-validated AI mutations.
-4. **Express + PostgreSQL Persistence (`server.ts` + `src/db/`)**: Serves the Vite middleware in development and static `dist/` in production alongside scrypt-hashed token auth, project cloud sync, and simulation run snapshots (falls back gracefully to demo local workspace when PostgreSQL env vars are unset).
+4. **Express + Dual-Driver Drizzle Persistence (`server.ts` + `src/db/`)**: Serves the Vite middleware in development and static `dist/` in production alongside scrypt-hashed token auth, project sync, and simulation run snapshots — using **PostgreSQL** when configured or automatically falling back to a **local SQLite file database** (`./data/panel-studio.db`).
 
 ---
 
@@ -164,9 +166,70 @@ flowchart TB
 | **Frontend UI** | React 19, TypeScript, Tailwind CSS v4 (`@tailwindcss/vite`), Lucide Icons, Motion |
 | **CAD & Simulation** | Custom HTML5 SVG Renderer, Deterministic Nodal Electrical Solver, Orthogonal Duct Router |
 | **Backend Server** | Node.js, Express 4, `tsx` runtime, Zod request & AI action validation |
-| **Database & ORM** | PostgreSQL (`pg`), Drizzle ORM (`drizzle-orm`, `drizzle-kit`) |
+| **Database & ORM** | PostgreSQL (`pg`) & Local SQLite (`better-sqlite3`), Drizzle ORM (`drizzle-orm`, `drizzle-kit`) |
 | **Build Tooling** | Vite 8 (`@vitejs/plugin-react`), TypeScript 7 (`tsc --noEmit`) |
 | **AI Integration** | Server-side AI Agent (`/api/ai-agent`) with structured JSON CAD action schema (`@google/genai` / OpenAI-compatible) |
+
+---
+
+## 🗄️ Database Configuration (SQLite & PostgreSQL)
+
+Panel Studio uses **Drizzle ORM** with a dual-driver persistence layer supporting both a **local SQLite database file** (great for local development, offline laptops, or single-instance VPS) and **PostgreSQL** (ideal for multi-user / Cloud Run / Supabase / Cloud SQL deployments).
+
+### Driver Selection (`DB_DIALECT`)
+
+| Value | Behavior |
+| :--- | :--- |
+| **`auto`** *(default)* | Uses **PostgreSQL** if `DB_HOST`, `DB_USER`, and `DB_PASSWORD` are set; otherwise automatically falls back to a **local SQLite file** (`./data/panel-studio.db`). |
+| **`sqlite`** | Forces **local SQLite** (`SQLITE_DB_PATH`), ignoring any PostgreSQL environment variables. |
+| **`postgresql`** *(or `postgres`)* | Forces **PostgreSQL** and requires valid `DB_HOST`, `DB_USER`, and `DB_PASSWORD` credentials. |
+
+On server startup, `server.ts` automatically creates missing tables, applies schema upgrades, and seeds the multi-brand equipment catalog for whichever driver is active. You can verify the active database engine anytime via `GET /api/health` (`"dbDialect": "sqlite"` or `"postgresql"`).
+
+---
+
+### Option A: Local SQLite File DB (Zero-Setup Default)
+
+Use this when running locally or on a single server without managing a PostgreSQL instance:
+
+```env
+DB_DIALECT=sqlite
+SQLITE_DB_PATH=./data/panel-studio.db
+
+# Leave PostgreSQL fields empty (or omit them)
+DB_HOST=
+DB_USER=
+DB_PASSWORD=
+```
+
+- **Auto-initialization**: The directory and `.db` file (with `WAL` journal mode and `PRAGMA foreign_keys = ON`) are created automatically on first boot (`npm run dev` or `npm start`).
+- **Schema tool (optional)**: If you edit `src/db/schema.sqlite.ts`, sync with Drizzle Kit using:
+  ```bash
+  npx drizzle-kit push --config=src/db/drizzle.sqlite.config.ts
+  ```
+- **Persistence note**: Store `SQLITE_DB_PATH` on a mounted persistent volume if running inside Docker/containers, as container filesystems reset on redeploy. Local `.db` files are ignored by `.gitignore`.
+
+---
+
+### Option B: PostgreSQL (Supabase / Cloud SQL / Self-Hosted)
+
+Use this for cloud deployments, shared team workspaces, or horizontally scaled containers:
+
+```env
+DB_DIALECT=postgresql   # or "auto"
+DB_HOST=your-postgres-host.example.com
+DB_PORT=5432
+DB_NAME=postgres
+DB_USER=postgres
+DB_PASSWORD=your_password
+DB_SSL=true             # set to "false" for localhost PostgreSQL without TLS
+```
+
+- **Auto-initialization & migration**: Startup bootstraps tables (`users`, `sessions`, `projects`, `component_catalog`, `simulation_runs`), upgrades columns (`ducts`, `cables`, `default_rating_a`), and seeds all catalog items idempotently.
+- **Schema tool (optional)**: If you edit `src/db/schema.ts`, push changes with Drizzle Kit:
+  ```bash
+  npx drizzle-kit push --config=src/db/drizzle.config.ts
+  ```
 
 ---
 
@@ -175,23 +238,25 @@ flowchart TB
 ### 1. Prerequisites
 - **Node.js** `>= 20.x`
 - **npm** (or `bun`)
-- *(Optional)* **PostgreSQL** instance (local or Cloud SQL / Supabase) for cloud account persistence
+- *(Optional)* **PostgreSQL** instance (omit to run immediately with local SQLite)
 
 ### 2. Configure Environment Variables
-Copy `.env.example` to `.env` and fill in the required keys:
+Copy `.env.example` to `.env`, choose **Option A (SQLite)** or **Option B (PostgreSQL)** above, and configure the AI Agent key if needed:
 
 ```bash
 cp .env.example .env
 ```
 
 ```env
-# Optional PostgreSQL persistence (omit for local demo workspace mode)
-DB_HOST=localhost
+# Database (auto-selects PostgreSQL if DB_* are filled, else local SQLite at ./data/panel-studio.db)
+DB_DIALECT=auto
+SQLITE_DB_PATH=./data/panel-studio.db
+DB_HOST=
 DB_PORT=5432
 DB_NAME=postgres
-DB_USER=postgres
-DB_PASSWORD=your_password
-DB_SSL=false
+DB_USER=
+DB_PASSWORD=
+DB_SSL=true
 
 # AI Panel Agent (OpenAI-compatible or Gemini API key)
 GEMINI_API_KEY=your_gemini_api_key
@@ -233,16 +298,17 @@ npm run build
    npm ci
    npm run build
    ```
-2. *(Optional)* **Push Drizzle database schema** (if using a managed PostgreSQL database):
-   ```bash
-   npx drizzle-kit push --config=src/db/drizzle.config.ts
-   ```
-   *(Note: `server.ts` also runs idempotent `CREATE TABLE IF NOT EXISTS` bootstrap and catalog seeding on startup.)*
+2. *(Optional)* **Push Drizzle database schema** before starting:
+   - PostgreSQL: `npx drizzle-kit push --config=src/db/drizzle.config.ts`
+   - SQLite: `npx drizzle-kit push --config=src/db/drizzle.sqlite.config.ts`
+   *(Note: `server.ts` also runs idempotent table creation and catalog seeding automatically on startup.)*
 3. **Start the production server:**
    ```bash
    NODE_ENV=production PORT=3000 npm start
    ```
 4. **Environment variables on your host** (e.g., Google Cloud Run, Railway, Render, Fly.io):
    - Set `NODE_ENV=production` and `PORT=3000` (or platform-injected `PORT`).
-   - Provide `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSL=true` for persistent cloud projects.
+   - For **PostgreSQL**, set `DB_DIALECT=postgresql`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_SSL=true`.
+   - For **SQLite** on a single VPS/container with a persistent disk, set `DB_DIALECT=sqlite` and `SQLITE_DB_PATH=/path/to/persistent/panel-studio.db`.
    - Provide `AI_SECRET` / `GEMINI_API_KEY` and `APP_URL` for the server-side AI Panel Agent.
+

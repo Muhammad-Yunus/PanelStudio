@@ -3,11 +3,9 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { and, desc, eq, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
-import { db, ensureSchemaAndSeed } from './src/db/index.ts';
-import { componentCatalog, projects, sessions, simulationRuns, users } from './src/db/schema.ts';
+import { dbStore, ensureSchemaAndSeed, type DbDialect } from './src/db/index.ts';
 import { COMPONENT_CATALOG } from './src/data/catalog.ts';
 import { PRESET_APARTMENT_1PH, PRESET_BAS_HIGHSCOPE, PRESET_PANEL_UTAMA, PRESET_PLC_PICK_PLACE } from './src/data/presets.ts';
 import { aiActionSchema, applyAiPanelActions, type AiPanelAction } from './src/engine/aiPanelActions.ts';
@@ -45,7 +43,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-let dbStatus: { connected: boolean; error?: string } = { connected: false };
+let dbStatus: { connected: boolean; dialect?: DbDialect; sqliteFile?: string; error?: string } = {
+  connected: false,
+};
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -111,9 +111,9 @@ const projectPayloadSchema = z.object({
 });
 
 async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  if (!db || !dbStatus.connected) {
+  if (!dbStore || !dbStatus.connected) {
     return res.status(503).json({
-      error: 'PostgreSQL database is not connected. Configure DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD in Secrets.',
+      error: dbStatus.error || 'Database is not connected.',
     });
   }
 
@@ -129,29 +129,13 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
 
   const tokenHash = hashToken(rawToken);
   const now = new Date();
+  const sessionUser = await dbStore.findSessionUser(tokenHash, now);
 
-  const rows = await db
-    .select({
-      userId: users.id,
-      email: users.email,
-      fullName: users.fullName,
-      role: users.role,
-    })
-    .from(sessions)
-    .innerJoin(users, eq(sessions.userId, users.id))
-    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
-    .limit(1);
-
-  if (rows.length === 0) {
+  if (!sessionUser) {
     return res.status(401).json({ error: 'Session expired or invalid' });
   }
 
-  req.user = {
-    id: rows[0].userId,
-    email: rows[0].email,
-    fullName: rows[0].fullName,
-    role: rows[0].role,
-  };
+  req.user = sessionUser;
   req.sessionTokenHash = tokenHash;
   return next();
 }
@@ -188,6 +172,8 @@ async function startServer() {
     res.json({
       ok: true,
       dbConnected: dbStatus.connected,
+      dbDialect: dbStatus.dialect,
+      dbFile: dbStatus.dialect === 'sqlite' ? dbStatus.sqliteFile : undefined,
       dbError: dbStatus.connected ? undefined : dbStatus.error,
       aiConfigured,
       aiModel: aiConfigured ? process.env.AI_MODEL!.trim() : undefined,
@@ -196,11 +182,11 @@ async function startServer() {
 
   // Real Multi-Brand Component Catalog
   app.get('/api/catalog', async (_req, res) => {
-    if (db && dbStatus.connected) {
+    if (dbStore && dbStatus.connected) {
       try {
-        const rows = await db.select().from(componentCatalog);
-        if (rows.length > 0) {
-          return res.json({ items: rows.map((r) => r.payload), source: 'postgresql' });
+        const payloads = await dbStore.getCatalogPayloads();
+        if (payloads.length > 0) {
+          return res.json({ items: payloads, source: dbStore.dialect });
         }
       } catch (err) {
         console.error('[API] Catalog query error:', err);
@@ -211,9 +197,9 @@ async function startServer() {
 
   // Register
   app.post('/api/auth/register', async (req, res) => {
-    if (!db || !dbStatus.connected) {
+    if (!dbStore || !dbStatus.connected) {
       return res.status(503).json({
-        error: 'PostgreSQL database is not connected. Set DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD in Secrets.',
+        error: dbStatus.error || 'Database is not connected.',
       });
     }
 
@@ -223,29 +209,21 @@ async function startServer() {
     }
 
     const email = parsed.data.email.toLowerCase();
-    const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
-    if (existing.length > 0) {
+    const existingId = await dbStore.findUserIdByEmail(email);
+    if (existingId) {
       return res.status(409).json({ error: 'An account with this email already exists' });
     }
 
     const passwordHash = await hashPassword(parsed.data.password);
-    const [createdUser] = await db
-      .insert(users)
-      .values({
-        email,
-        fullName: parsed.data.fullName,
-        passwordHash,
-        role: 'engineer',
-      })
-      .returning({
-        id: users.id,
-        email: users.email,
-        fullName: users.fullName,
-        role: users.role,
-      });
+    const createdUser = await dbStore.createUser({
+      email,
+      fullName: parsed.data.fullName,
+      passwordHash,
+      role: 'engineer',
+    });
 
-    // Seed starter engineering templates for the newly registered engineer in PostgreSQL
-    await db.insert(projects).values([
+    // Seed starter engineering templates for the newly registered engineer
+    await dbStore.createProjectsBatch([
       {
         userId: createdUser.id,
         name: PRESET_BAS_HIGHSCOPE.name,
@@ -256,6 +234,7 @@ async function startServer() {
         busbars: PRESET_BAS_HIGHSCOPE.busbars,
         combBusbars: PRESET_BAS_HIGHSCOPE.combBusbars,
         ducts: PRESET_BAS_HIGHSCOPE.ducts || [],
+        cables: PRESET_BAS_HIGHSCOPE.cables || [],
         wires: PRESET_BAS_HIGHSCOPE.wires,
         plcProgram: PRESET_BAS_HIGHSCOPE.plcProgram,
       },
@@ -269,6 +248,7 @@ async function startServer() {
         busbars: PRESET_PANEL_UTAMA.busbars,
         combBusbars: PRESET_PANEL_UTAMA.combBusbars,
         ducts: PRESET_PANEL_UTAMA.ducts || [],
+        cables: PRESET_PANEL_UTAMA.cables || [],
         wires: PRESET_PANEL_UTAMA.wires,
         plcProgram: PRESET_PANEL_UTAMA.plcProgram,
       },
@@ -282,6 +262,7 @@ async function startServer() {
         busbars: PRESET_APARTMENT_1PH.busbars,
         combBusbars: PRESET_APARTMENT_1PH.combBusbars,
         ducts: PRESET_APARTMENT_1PH.ducts || [],
+        cables: PRESET_APARTMENT_1PH.cables || [],
         wires: PRESET_APARTMENT_1PH.wires,
         plcProgram: PRESET_APARTMENT_1PH.plcProgram,
       },
@@ -295,13 +276,14 @@ async function startServer() {
         busbars: PRESET_PLC_PICK_PLACE.busbars,
         combBusbars: PRESET_PLC_PICK_PLACE.combBusbars,
         ducts: PRESET_PLC_PICK_PLACE.ducts || [],
+        cables: PRESET_PLC_PICK_PLACE.cables || [],
         wires: PRESET_PLC_PICK_PLACE.wires,
         plcProgram: PRESET_PLC_PICK_PLACE.plcProgram,
       },
     ]);
 
     const rawToken = crypto.randomBytes(32).toString('hex');
-    await db.insert(sessions).values({
+    await dbStore.createSession({
       userId: createdUser.id,
       tokenHash: hashToken(rawToken),
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
@@ -312,9 +294,9 @@ async function startServer() {
 
   // Login
   app.post('/api/auth/login', async (req, res) => {
-    if (!db || !dbStatus.connected) {
+    if (!dbStore || !dbStatus.connected) {
       return res.status(503).json({
-        error: 'PostgreSQL database is not connected. Set DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD in Secrets.',
+        error: dbStatus.error || 'Database is not connected.',
       });
     }
 
@@ -324,7 +306,7 @@ async function startServer() {
     }
 
     const email = parsed.data.email.toLowerCase();
-    const [found] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const found = await dbStore.findUserByEmail(email);
     if (!found) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
@@ -335,7 +317,7 @@ async function startServer() {
     }
 
     const rawToken = crypto.randomBytes(32).toString('hex');
-    await db.insert(sessions).values({
+    await dbStore.createSession({
       userId: found.id,
       tokenHash: hashToken(rawToken),
       expiresAt: new Date(Date.now() + SESSION_TTL_MS),
@@ -359,21 +341,16 @@ async function startServer() {
 
   // Logout
   app.post('/api/auth/logout', requireAuth, async (req: AuthenticatedRequest, res) => {
-    if (db && req.sessionTokenHash) {
-      await db.delete(sessions).where(eq(sessions.tokenHash, req.sessionTokenHash));
+    if (dbStore && req.sessionTokenHash) {
+      await dbStore.deleteSession(req.sessionTokenHash);
     }
     return res.json({ ok: true });
   });
 
   // List User Projects
   app.get('/api/projects', requireAuth, async (req: AuthenticatedRequest, res) => {
-    const rows = await db!
-      .select()
-      .from(projects)
-      .where(eq(projects.userId, req.user!.id))
-      .orderBy(desc(projects.updatedAt));
-
-    return res.json({ projects: rows.map((r) => ensureProjectDimensions(r)) });
+    const rows = await dbStore!.listProjectsByUser(req.user!.id);
+    return res.json({ projects: rows.map((r) => ensureProjectDimensions(r as unknown as Record<string, unknown>)) });
   });
 
   // Create Project
@@ -386,27 +363,24 @@ async function startServer() {
     const data = ensureProjectDimensions(parsed.data) as unknown as Omit<PanelProject, 'id'>;
     const shareSlug = data.isPublic ? crypto.randomBytes(8).toString('hex') : null;
 
-    const [created] = await db!
-      .insert(projects)
-      .values({
-        userId: req.user!.id,
-        name: data.name,
-        description: data.description,
-        settings: data.settings,
-        rails: data.rails,
-        components: data.components,
-        busbars: data.busbars,
-        combBusbars: data.combBusbars,
-        ducts: data.ducts || [],
-        cables: data.cables || [],
-        wires: data.wires,
-        plcProgram: data.plcProgram,
-        isPublic: Boolean(data.isPublic),
-        shareSlug,
-      })
-      .returning();
+    const created = await dbStore!.createProject({
+      userId: req.user!.id,
+      name: data.name,
+      description: data.description,
+      settings: data.settings,
+      rails: data.rails,
+      components: data.components,
+      busbars: data.busbars,
+      combBusbars: data.combBusbars,
+      ducts: data.ducts || [],
+      cables: data.cables || [],
+      wires: data.wires,
+      plcProgram: data.plcProgram,
+      isPublic: Boolean(data.isPublic),
+      shareSlug,
+    });
 
-    return res.status(201).json({ project: ensureProjectDimensions(created) });
+    return res.status(201).json({ project: ensureProjectDimensions(created as unknown as Record<string, unknown>) });
   });
 
   // Get Project by ID (Owner checked)
@@ -416,16 +390,11 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid project ID' });
     }
 
-    const [found] = await db!
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.userId, req.user!.id)))
-      .limit(1);
-
+    const found = await dbStore!.getProjectByIdForUser(projectId, req.user!.id);
     if (!found) {
       return res.status(404).json({ error: 'Project not found' });
     }
-    return res.json({ project: ensureProjectDimensions(found) });
+    return res.json({ project: ensureProjectDimensions(found as unknown as Record<string, unknown>) });
   });
 
   // Update Project (Owner checked)
@@ -440,12 +409,7 @@ async function startServer() {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid project payload' });
     }
 
-    const [existing] = await db!
-      .select({ id: projects.id, shareSlug: projects.shareSlug })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.userId, req.user!.id)))
-      .limit(1);
-
+    const existing = await dbStore!.getProjectShareMeta(projectId, req.user!.id);
     if (!existing) {
       return res.status(404).json({ error: 'Project not found' });
     }
@@ -453,28 +417,27 @@ async function startServer() {
     const data = ensureProjectDimensions(parsed.data) as unknown as Omit<PanelProject, 'id'>;
     const shareSlug = data.isPublic ? existing.shareSlug || crypto.randomBytes(8).toString('hex') : existing.shareSlug;
 
-    const [updated] = await db!
-      .update(projects)
-      .set({
-        name: data.name,
-        description: data.description,
-        settings: data.settings,
-        rails: data.rails,
-        components: data.components,
-        busbars: data.busbars,
-        combBusbars: data.combBusbars,
-        ducts: data.ducts || [],
-        cables: data.cables || [],
-        wires: data.wires,
-        plcProgram: data.plcProgram,
-        isPublic: Boolean(data.isPublic),
-        shareSlug,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(projects.id, projectId), eq(projects.userId, req.user!.id)))
-      .returning();
+    const updated = await dbStore!.updateProjectForUser(projectId, req.user!.id, {
+      name: data.name,
+      description: data.description,
+      settings: data.settings,
+      rails: data.rails,
+      components: data.components,
+      busbars: data.busbars,
+      combBusbars: data.combBusbars,
+      ducts: data.ducts || [],
+      cables: data.cables || [],
+      wires: data.wires,
+      plcProgram: data.plcProgram,
+      isPublic: Boolean(data.isPublic),
+      shareSlug,
+    });
 
-    return res.json({ project: ensureProjectDimensions(updated) });
+    if (!updated) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    return res.json({ project: ensureProjectDimensions(updated as unknown as Record<string, unknown>) });
   });
 
   // Delete Project
@@ -484,12 +447,8 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid project ID' });
     }
 
-    const deleted = await db!
-      .delete(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.userId, req.user!.id)))
-      .returning({ id: projects.id });
-
-    if (deleted.length === 0) {
+    const deleted = await dbStore!.deleteProjectForUser(projectId, req.user!.id);
+    if (!deleted) {
       return res.status(404).json({ error: 'Project not found' });
     }
     return res.json({ ok: true });
@@ -502,12 +461,7 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid project ID' });
     }
 
-    const [found] = await db!
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.userId, req.user!.id)))
-      .limit(1);
-
+    const found = await dbStore!.getProjectByIdForUser(projectId, req.user!.id);
     if (!found) {
       return res.status(404).json({ error: 'Project not found' });
     }
@@ -529,20 +483,17 @@ async function startServer() {
 
     const result = solvePanelSimulation(projectModel);
 
-    const [savedRun] = await db!
-      .insert(simulationRuns)
-      .values({
-        projectId: found.id,
-        userId: req.user!.id,
-        totalLoadKw: result.totalLoadKw,
-        utilizationPct: result.panelUtilizationPct,
-        criticalCount: result.criticalCount,
-        warningCount: result.warningCount,
-        infoCount: result.infoCount,
-        plcPowerOk: result.plcPowerOk,
-        issues: result.issues,
-      })
-      .returning();
+    const savedRun = await dbStore!.createSimulationRun({
+      projectId: found.id,
+      userId: req.user!.id,
+      totalLoadKw: result.totalLoadKw,
+      utilizationPct: result.panelUtilizationPct,
+      criticalCount: result.criticalCount,
+      warningCount: result.warningCount,
+      infoCount: result.infoCount,
+      plcPowerOk: result.plcPowerOk,
+      issues: result.issues,
+    });
 
     return res.json({ result, run: savedRun });
   });
@@ -554,46 +505,21 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid project ID' });
     }
 
-    const rows = await db!
-      .select()
-      .from(simulationRuns)
-      .where(and(eq(simulationRuns.projectId, projectId), eq(simulationRuns.userId, req.user!.id)))
-      .orderBy(desc(simulationRuns.createdAt))
-      .limit(20);
-
+    const rows = await dbStore!.listSimulationRuns(projectId, req.user!.id, 20);
     return res.json({ runs: rows });
   });
 
   // Public Share Read-Only Endpoint
   app.get('/api/share/:slug', async (req, res) => {
-    if (!db || !dbStatus.connected) {
+    if (!dbStore || !dbStatus.connected) {
       return res.status(503).json({ error: 'Database unavailable' });
     }
     const slug = String(req.params.slug);
-    const [found] = await db
-      .select({
-        id: projects.id,
-        name: projects.name,
-        description: projects.description,
-        settings: projects.settings,
-        rails: projects.rails,
-        components: projects.components,
-        busbars: projects.busbars,
-        combBusbars: projects.combBusbars,
-        ducts: projects.ducts,
-        cables: projects.cables,
-        wires: projects.wires,
-        plcProgram: projects.plcProgram,
-        updatedAt: projects.updatedAt,
-      })
-      .from(projects)
-      .where(and(eq(projects.shareSlug, slug), eq(projects.isPublic, true)))
-      .limit(1);
-
+    const found = await dbStore.getPublicProjectBySlug(slug);
     if (!found) {
       return res.status(404).json({ error: 'Shared panel not found' });
     }
-    return res.json({ project: ensureProjectDimensions(found) });
+    return res.json({ project: ensureProjectDimensions(found as unknown as Record<string, unknown>) });
   });
 
   // Server-side AI Panel Engineering Agent (uses AI_BASE_URL, AI_SECRET, AI_MODEL)
@@ -1104,7 +1030,9 @@ Output Rules:
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
-    console.log(`[Panel Studio] Server listening on http://0.0.0.0:${port} (DB connected: ${dbStatus.connected})`);
+    console.log(
+      `[Panel Studio] Server listening on http://0.0.0.0:${port} (DB connected: ${dbStatus.connected}, driver: ${dbStatus.dialect || 'none'})`
+    );
   });
 }
 

@@ -74,7 +74,7 @@ export const componentCatalog = pgTable('component_catalog', {
   shortDesc: text('short_desc').notNull(),
   defaultPoles: text('default_poles').notNull(),
   defaultModules: doublePrecision('default_modules').notNull(),
-  defaultRatingA: integer('default_rating_a').notNull(),
+  defaultRatingA: doublePrecision('default_rating_a').notNull(),
   specsSummary: text('specs_summary').notNull(),
   payload: jsonb('payload').notNull(),
 });
